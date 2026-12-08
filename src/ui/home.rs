@@ -15,18 +15,17 @@ pub fn HomeView(
     update_status: Signal<UpdateStatus>,
 ) -> Element {
     let devices = store.read().devices.clone();
-    let temp_count = devices
-        .iter()
-        .filter(|d| d.kind == DeviceKind::Temperature)
-        .count();
-    let humidity_count = devices
-        .iter()
-        .filter(|d| d.kind == DeviceKind::Humidity)
-        .count();
+    let (mut temp_count, mut humidity_count) = (0usize, 0usize);
+    for d in &devices {
+        match d.kind {
+            DeviceKind::Temperature => temp_count += 1,
+            DeviceKind::Humidity => humidity_count += 1,
+        }
+    }
 
     let status_label = match &*update_status.read() {
-        UpdateStatus::Checking => Some("Checking GitHub...".to_string()),
-        UpdateStatus::UpToDate => Some("Up to date".to_string()),
+        UpdateStatus::Checking => Some("Checking GitHub..."),
+        UpdateStatus::UpToDate => Some("Up to date"),
         _ => None,
     };
 

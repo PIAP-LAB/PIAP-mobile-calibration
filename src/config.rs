@@ -7,9 +7,6 @@ pub const GITHUB_REPO: &str = "PIAP-mobile-callibration";
 /// Current application semantic version from `Cargo.toml`.
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Maximum rows allowed in a generated step error table to keep mobile rendering responsive.
-pub const MAX_TABLE_ROWS: usize = 500;
-
 /// Returns the GitHub Releases API endpoint for the latest release.
 pub fn latest_release_api_url() -> String {
     format!(

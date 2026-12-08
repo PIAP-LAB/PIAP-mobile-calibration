@@ -1,3 +1,5 @@
+use std::fmt::Write;
+
 use dioxus::prelude::*;
 
 use piap_calibration_mobile_suite::bezier::BezierCurve;
@@ -32,7 +34,8 @@ pub fn BezierChart(
         };
     }
 
-    let (raw_min_x, raw_max_x, raw_min_y, raw_max_y) = curve.bounds().unwrap_or((0.0, 1.0, -1.0, 1.0));
+    let (raw_min_x, raw_max_x, raw_min_y, raw_max_y) =
+        curve.bounds().unwrap_or((0.0, 1.0, -1.0, 1.0));
     let mut min_x = raw_min_x;
     let mut max_x = raw_max_x;
     let mut min_y = raw_min_y;
@@ -64,19 +67,19 @@ pub fn BezierChart(
             PAD_LEFT + ((x - min_x) / span_x) * plot_w
         }
     };
-    let map_y = |y: f64| -> f64 {
-        PAD_TOP + (1.0 - (y - y_lo) / y_range) * plot_h
-    };
+    let map_y = |y: f64| -> f64 { PAD_TOP + (1.0 - (y - y_lo) / y_range) * plot_h };
 
-    let mut path_d = String::new();
+    let mut path_d = String::with_capacity(curve.segments.len() * 36 + 16);
     if let Some(first) = curve.segments.first() {
-        path_d.push_str(&format!(
+        let _ = write!(
+            path_d,
             "M {:.2} {:.2}",
             map_x(first.p0.x),
             map_y(first.p0.y)
-        ));
+        );
         for seg in &curve.segments {
-            path_d.push_str(&format!(
+            let _ = write!(
+                path_d,
                 " C {:.2} {:.2}, {:.2} {:.2}, {:.2} {:.2}",
                 map_x(seg.c1.x),
                 map_y(seg.c1.y),
@@ -84,7 +87,7 @@ pub fn BezierChart(
                 map_y(seg.c2.y),
                 map_x(seg.p3.x),
                 map_y(seg.p3.y),
-            ));
+            );
         }
     }
 

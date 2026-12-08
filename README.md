@@ -34,7 +34,6 @@ A pure-Rust mobile application built with **Dioxus 0.6** for generating Temperat
     ├── config.rs       # GitHub repo & app version constants
     ├── models.rs       # Device, DeviceKind, CorrectionPoint, DeviceStore
     ├── bezier.rs       # Monotone cubic Bezier spline builder & evaluator
-    ├── table.rs        # Single & paired step error table generators
     ├── storage.rs      # Persistent JSON device store
     ├── updater.rs      # GitHub Releases API check & APK downloader
     └── ui/             # Dioxus 0.6 RSX mobile views & SVG chart

@@ -1,3 +1,5 @@
+use std::fmt::Write;
+
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -14,23 +16,17 @@ pub enum DeviceKind {
 
 impl DeviceKind {
     /// Measurement unit symbol for this device kind.
-    pub fn unit(&self) -> &'static str {
+    #[must_use]
+    pub const fn unit(self) -> &'static str {
         match self {
             DeviceKind::Temperature => "°C",
             DeviceKind::Humidity => "%RH",
         }
     }
 
-    /// Human-readable category label.
-    pub fn label(&self) -> &'static str {
-        match self {
-            DeviceKind::Temperature => "Temperature",
-            DeviceKind::Humidity => "Humidity",
-        }
-    }
-
-    /// Delta/correction symbol used in error tables.
-    pub fn delta_label(&self) -> &'static str {
+    /// Delta/correction symbol used in lookup cards and point tables.
+    #[must_use]
+    pub const fn delta_label(self) -> &'static str {
         match self {
             DeviceKind::Temperature => "ΔT",
             DeviceKind::Humidity => "ΔRH",
@@ -54,11 +50,13 @@ pub struct HumidityTempCurve {
 
 impl HumidityTempCurve {
     /// Builds the piecewise monotone cubic Bezier curve for this temperature slice.
+    #[must_use]
     pub fn curve(&self) -> BezierCurve {
         BezierCurve::from_points(&self.corrections)
     }
 
     /// Returns the calibrated `%RH` `(min_x, max_x)` range if at least one valid point exists.
+    #[must_use]
     pub fn range(&self) -> Option<(f64, f64)> {
         self.curve().x_range()
     }
@@ -93,7 +91,7 @@ impl Device {
         kind: DeviceKind,
         mut corrections: Vec<CorrectionPoint>,
     ) -> Self {
-        corrections.sort_by(|a, b| a.x.total_cmp(&b.x));
+        corrections.sort_unstable_by(|a, b| a.x.total_cmp(&b.x));
         Self {
             id: Uuid::new_v4().to_string(),
             code: code.into().trim().to_string(),
@@ -122,16 +120,13 @@ impl Device {
     }
 
     /// Builds the piecewise monotone cubic Bezier curve for a Temperature (or legacy flat) device.
+    #[must_use]
     pub fn curve(&self) -> BezierCurve {
         BezierCurve::from_points(&self.corrections)
     }
 
-    /// Returns the calibrated `(min_x, max_x)` range for a Temperature device.
-    pub fn range(&self) -> Option<(f64, f64)> {
-        self.curve().x_range()
-    }
-
     /// Returns sorted temperature-coupled humidity curves, falling back to legacy `corrections` at 25°C if needed.
+    #[must_use]
     pub fn effective_humidity_curves(&self) -> Vec<HumidityTempCurve> {
         if !self.humidity_curves.is_empty() {
             let mut curves = self.humidity_curves.clone();
@@ -139,7 +134,7 @@ impl Device {
             curves
         } else if !self.corrections.is_empty() {
             let mut pts = self.corrections.clone();
-            pts.sort_by(|a, b| a.x.total_cmp(&b.x));
+            pts.sort_unstable_by(|a, b| a.x.total_cmp(&b.x));
             vec![HumidityTempCurve {
                 temperature_c: 25.0,
                 corrections: pts,
@@ -150,83 +145,112 @@ impl Device {
     }
 
     /// Rounds `target_temp_c` up or down to hit the nearest calibrated temperature curve (ties round half-up).
+    #[must_use]
     pub fn nearest_humidity_curve(&self, target_temp_c: f64) -> Option<HumidityMatch> {
-        let curves = self.effective_humidity_curves();
-        if curves.is_empty() || !target_temp_c.is_finite() {
+        if !target_temp_c.is_finite() {
             return None;
         }
-
-        let mut best = curves[0].clone();
-        let mut best_dist = (best.temperature_c - target_temp_c).abs();
-
-        for slice in curves.into_iter().skip(1) {
-            let dist = (slice.temperature_c - target_temp_c).abs();
-            if dist + TEMP_TIE_EPSILON < best_dist
-                || ((dist - best_dist).abs() <= TEMP_TIE_EPSILON
-                    && slice.temperature_c > best.temperature_c)
-            {
-                best_dist = dist;
-                best = slice;
-            }
+        if let Some((slice, delta_temp_c)) =
+            nearest_humidity_slice(&self.humidity_curves, target_temp_c)
+        {
+            return Some(HumidityMatch {
+                curve_slice: slice.clone(),
+                delta_temp_c,
+            });
         }
-
-        let delta_temp_c = best.temperature_c - target_temp_c;
-        Some(HumidityMatch {
-            curve_slice: best,
-            delta_temp_c,
-        })
-    }
-
-    /// Total number of calibration points across this device.
-    pub fn total_point_count(&self) -> usize {
-        match self.kind {
-            DeviceKind::Temperature => self.corrections.len(),
-            DeviceKind::Humidity => self
-                .effective_humidity_curves()
-                .iter()
-                .map(|c| c.corrections.len())
-                .sum(),
+        if !self.corrections.is_empty() {
+            let mut pts = self.corrections.clone();
+            pts.sort_unstable_by(|a, b| a.x.total_cmp(&b.x));
+            return Some(HumidityMatch {
+                curve_slice: HumidityTempCurve {
+                    temperature_c: 25.0,
+                    corrections: pts,
+                },
+                delta_temp_c: 25.0 - target_temp_c,
+            });
         }
+        None
     }
 
     /// Compact human-readable metadata summary for device lists.
+    #[must_use]
     pub fn summary_meta(&self) -> String {
         match self.kind {
             DeviceKind::Temperature => format!("{} calibration points", self.corrections.len()),
             DeviceKind::Humidity => {
-                let curves = self.effective_humidity_curves();
-                if curves.is_empty() {
-                    return "0 temp curves".to_string();
+                if self.humidity_curves.is_empty() {
+                    if self.corrections.is_empty() {
+                        return "0 temp curves".to_string();
+                    }
+                    return format!("1 temp curve (25°C) · {} pts", self.corrections.len());
                 }
-                let temps: Vec<String> = curves
-                    .iter()
-                    .map(|c| format!("{}°", format_temp_short(c.temperature_c)))
-                    .collect();
-                let total_pts: usize = curves.iter().map(|c| c.corrections.len()).sum();
-                let noun = if curves.len() == 1 {
+                let count = self.humidity_curves.len();
+                let noun = if count == 1 {
                     "temp curve"
                 } else {
                     "temp curves"
                 };
-                format!("{} {noun} ({}C) · {total_pts} pts", curves.len(), temps.join(", "))
+                let mut out = String::with_capacity(48);
+                let _ = write!(out, "{count} {noun} (");
+                let mut total_pts = 0usize;
+                for (i, slice) in self.humidity_curves.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    write_temp_short(&mut out, slice.temperature_c);
+                    out.push('°');
+                    total_pts += slice.corrections.len();
+                }
+                let _ = write!(out, "C) · {total_pts} pts");
+                out
             }
         }
     }
 }
 
-/// Sorts humidity temperature slices ascending by `temperature_c` and each slice's points by `x`.
-pub fn sort_humidity_curves(curves: &mut Vec<HumidityTempCurve>) {
-    for slice in curves.iter_mut() {
-        slice.corrections.sort_by(|a, b| a.x.total_cmp(&b.x));
+/// Finds the nearest `HumidityTempCurve` in `curves` without cloning the slice, returning `(slice, delta_temp_c)`.
+#[must_use]
+pub fn nearest_humidity_slice(
+    curves: &[HumidityTempCurve],
+    target_temp_c: f64,
+) -> Option<(&HumidityTempCurve, f64)> {
+    let first = curves.first()?;
+    if !target_temp_c.is_finite() {
+        return None;
     }
-    curves.sort_by(|a, b| a.temperature_c.total_cmp(&b.temperature_c));
+
+    let mut best = first;
+    let mut best_dist = (best.temperature_c - target_temp_c).abs();
+
+    for slice in &curves[1..] {
+        let dist = (slice.temperature_c - target_temp_c).abs();
+        if dist + TEMP_TIE_EPSILON < best_dist
+            || ((dist - best_dist).abs() <= TEMP_TIE_EPSILON
+                && slice.temperature_c > best.temperature_c)
+        {
+            best_dist = dist;
+            best = slice;
+        }
+    }
+
+    Some((best, best.temperature_c - target_temp_c))
 }
 
-fn format_temp_short(t: f64) -> String {
+/// Sorts humidity temperature slices ascending by `temperature_c` and each slice's points by `x`.
+pub fn sort_humidity_curves(curves: &mut [HumidityTempCurve]) {
+    for slice in curves.iter_mut() {
+        slice
+            .corrections
+            .sort_unstable_by(|a, b| a.x.total_cmp(&b.x));
+    }
+    curves.sort_unstable_by(|a, b| a.temperature_c.total_cmp(&b.temperature_c));
+}
+
+fn write_temp_short(out: &mut String, t: f64) {
     if (t - t.round()).abs() < 1e-6 {
-        format!("{:.0}", t.round())
+        let _ = write!(out, "{:.0}", t.round());
     } else {
-        format!("{t:.1}")
+        let _ = write!(out, "{t:.1}");
     }
 }
 
@@ -238,11 +262,13 @@ pub struct DeviceStore {
 
 impl DeviceStore {
     /// Finds a device by its unique ID.
+    #[must_use]
     pub fn find(&self, id: &str) -> Option<&Device> {
         self.devices.iter().find(|d| d.id == id)
     }
 
     /// Returns all devices matching the requested kind.
+    #[must_use]
     pub fn by_kind(&self, kind: DeviceKind) -> Vec<&Device> {
         self.devices.iter().filter(|d| d.kind == kind).collect()
     }
@@ -307,22 +333,22 @@ mod tests {
         let dev = sample_humidity_device();
 
         let down = dev.nearest_humidity_curve(21.2).unwrap();
-        assert_eq!(down.curve_slice.temperature_c, 20.0);
+        assert!((down.curve_slice.temperature_c - 20.0).abs() < 1e-12);
         assert!((down.delta_temp_c - (-1.2)).abs() < 1e-9);
 
         let up = dev.nearest_humidity_curve(23.8).unwrap();
-        assert_eq!(up.curve_slice.temperature_c, 25.0);
+        assert!((up.curve_slice.temperature_c - 25.0).abs() < 1e-12);
         assert!((up.delta_temp_c - 1.2).abs() < 1e-9);
 
         // Exact midpoint between 20 and 25 rounds half-up to 25.
         let tie = dev.nearest_humidity_curve(22.5).unwrap();
-        assert_eq!(tie.curve_slice.temperature_c, 25.0);
+        assert!((tie.curve_slice.temperature_c - 25.0).abs() < 1e-12);
 
         let low = dev.nearest_humidity_curve(5.0).unwrap();
-        assert_eq!(low.curve_slice.temperature_c, 20.0);
+        assert!((low.curve_slice.temperature_c - 20.0).abs() < 1e-12);
 
         let high = dev.nearest_humidity_curve(60.0).unwrap();
-        assert_eq!(high.curve_slice.temperature_c, 40.0);
+        assert!((high.curve_slice.temperature_c - 40.0).abs() < 1e-12);
     }
 
     #[test]
@@ -340,7 +366,8 @@ mod tests {
         let dev: Device = serde_json::from_str(legacy_json).unwrap();
         let curves = dev.effective_humidity_curves();
         assert_eq!(curves.len(), 1);
-        assert_eq!(curves[0].temperature_c, 25.0);
+        assert!((curves[0].temperature_c - 25.0).abs() < 1e-12);
         assert_eq!(curves[0].corrections.len(), 2);
+        assert_eq!(dev.summary_meta(), "1 temp curve (25°C) · 2 pts");
     }
 }

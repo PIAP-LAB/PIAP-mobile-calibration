@@ -7,7 +7,7 @@ use piap_calibration_mobile_suite::models::{
 use piap_calibration_mobile_suite::storage;
 
 use super::curve_chart::BezierChart;
-use super::{format_clean, format_signed, Screen};
+use super::{format_clean, format_signed, parse_num, Screen};
 
 /// Screen for adding or editing a device:
 /// - Temperature devices store `(Measured °C, ΔT)` points.
@@ -31,7 +31,12 @@ pub fn DeviceEditorView(
             .or(preset_kind)
             .unwrap_or(DeviceKind::Temperature)
     });
-    let mut code = use_signal(|| existing.as_ref().map(|d| d.code.clone()).unwrap_or_default());
+    let mut code = use_signal(|| {
+        existing
+            .as_ref()
+            .map(|d| d.code.clone())
+            .unwrap_or_default()
+    });
     let mut full_name = use_signal(|| {
         existing
             .as_ref()
@@ -72,7 +77,11 @@ pub fn DeviceEditorView(
     let unit = current_kind.unit();
     let delta_label = current_kind.delta_label();
 
-    let curves_snapshot = humidity_curves.read().clone();
+    let curves_snapshot = if current_kind == DeviceKind::Humidity {
+        humidity_curves.read().clone()
+    } else {
+        Vec::new()
+    };
     let safe_idx = if curves_snapshot.is_empty() {
         0
     } else {
@@ -80,8 +89,7 @@ pub fn DeviceEditorView(
     };
     let active_temp_c = curves_snapshot
         .get(safe_idx)
-        .map(|c| c.temperature_c)
-        .unwrap_or(25.0);
+        .map_or(25.0, |c| c.temperature_c);
 
     let current_points: Vec<CorrectionPoint> = match current_kind {
         DeviceKind::Temperature => temp_points.read().clone(),
@@ -92,14 +100,7 @@ pub fn DeviceEditorView(
     };
     let curve = BezierCurve::from_points(&current_points);
 
-    let test_eval = test_x_input
-        .read()
-        .trim()
-        .replace(',', ".")
-        .parse::<f64>()
-        .ok()
-        .filter(|v| v.is_finite())
-        .map(|x| (x, curve.evaluate(x)));
+    let test_eval = parse_num(&test_x_input.read()).map(|x| (x, curve.evaluate(x)));
 
     let title = if existing.is_some() {
         "Edit Device"
@@ -110,10 +111,7 @@ pub fn DeviceEditorView(
     let curve_card_title = match current_kind {
         DeviceKind::Temperature => "Monotone Cubic Bezier Curve".to_string(),
         DeviceKind::Humidity => {
-            format!(
-                "Bezier Curve @ {} °C",
-                format_clean(active_temp_c, 1)
-            )
+            format!("Bezier Curve @ {} °C", format_clean(active_temp_c, 1))
         }
     };
 
@@ -244,9 +242,9 @@ pub fn DeviceEditorView(
                         button {
                             class: "btn btn-sm btn-primary",
                             onclick: move |_| {
-                                let parsed = new_temp_input.read().trim().replace(',', ".").parse::<f64>();
-                                match parsed {
-                                    Ok(t) if t.is_finite() => {
+                                let parsed_temp = parse_num(&new_temp_input.read());
+                                match parsed_temp {
+                                    Some(t) => {
                                         let mut list = humidity_curves.write();
                                         if list.iter().any(|c| (c.temperature_c - t).abs() < 1e-6) {
                                             error_msg.set(Some(format!(
@@ -332,10 +330,10 @@ pub fn DeviceEditorView(
                     button {
                         class: "btn btn-primary point-add-btn",
                         onclick: move |_| {
-                            let x_val = new_x_input.read().trim().replace(',', ".").parse::<f64>();
-                            let y_val = new_y_input.read().trim().replace(',', ".").parse::<f64>();
-                            match (x_val, y_val) {
-                                (Ok(x), Ok(y)) if x.is_finite() && y.is_finite() => {
+                            let parsed_x = parse_num(&new_x_input.read());
+                            let parsed_y = parse_num(&new_y_input.read());
+                            match (parsed_x, parsed_y) {
+                                (Some(x), Some(y)) => {
                                     match *kind.read() {
                                         DeviceKind::Temperature => {
                                             let mut list = temp_points.write();
@@ -454,7 +452,7 @@ pub fn DeviceEditorView(
                             return;
                         }
 
-                        let mut device = match selected_kind {
+                        let device = match selected_kind {
                             DeviceKind::Temperature => {
                                 let pts = temp_points.read().clone();
                                 if pts.len() < 2 {
@@ -503,13 +501,6 @@ pub fn DeviceEditorView(
                                 }
                             }
                         };
-
-                        // Ensure points remain sorted
-                        if device.kind == DeviceKind::Temperature {
-                            device.corrections.sort_by(|a, b| a.x.total_cmp(&b.x));
-                        } else {
-                            sort_humidity_curves(&mut device.humidity_curves);
-                        }
 
                         store.write().upsert(device);
                         let snapshot = store.read().clone();

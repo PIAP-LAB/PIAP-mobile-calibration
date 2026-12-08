@@ -659,10 +659,6 @@ body {
     border: 1px solid var(--border);
 }
 
-.segmented-3 {
-    grid-template-columns: 1fr 1fr 1fr;
-}
-
 .seg-btn {
     min-height: 36px;
     border: 1px solid transparent;
@@ -786,12 +782,6 @@ body {
     color: var(--piap-navy);
     min-width: 0;
     word-break: break-word;
-}
-
-.range-grid {
-    display: grid;
-    grid-template-columns: 1fr 1fr 1fr;
-    gap: 8px;
 }
 
 .range-grid-2 {

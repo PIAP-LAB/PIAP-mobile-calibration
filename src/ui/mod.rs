@@ -265,3 +265,17 @@ pub fn format_signed(value: f64, decimals: usize) -> String {
     let v = if value.abs() < threshold { 0.0 } else { value };
     format!("{v:+.decimals$}")
 }
+
+/// Parses a finite floating-point number, accepting `.` and `,` without allocating on `.`.
+pub fn parse_num(raw: &str) -> Option<f64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parsed = if trimmed.contains(',') {
+        trimmed.replace(',', ".").parse::<f64>()
+    } else {
+        trimmed.parse::<f64>()
+    };
+    parsed.ok().filter(|v| v.is_finite())
+}

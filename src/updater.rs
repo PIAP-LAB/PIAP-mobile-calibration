@@ -1,11 +1,14 @@
 use std::fs;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 use semver::Version;
 use serde::Deserialize;
 
 use crate::config::{latest_release_api_url, APP_VERSION};
 use crate::storage::data_dir;
+
+static HTTP_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
 
 /// Metadata for a newer GitHub Release.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,10 +30,7 @@ pub enum UpdateStatus {
     UpToDate,
     UpdateAvailable(ReleaseInfo),
     Downloading,
-    Downloaded {
-        path: String,
-        release: ReleaseInfo,
-    },
+    Downloaded { path: String, release: ReleaseInfo },
     Error(String),
 }
 
@@ -44,7 +44,7 @@ struct GithubReleaseDto {
     assets: Vec<GithubAssetDto>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Deserialize)]
 struct GithubAssetDto {
     name: String,
     browser_download_url: String,
@@ -52,6 +52,7 @@ struct GithubAssetDto {
 }
 
 /// Compares semantic versions, returning `true` when `candidate_tag` is strictly newer than `current`.
+#[must_use]
 pub fn is_newer_version(current: &str, candidate_tag: &str) -> bool {
     let cur_clean = current.trim().trim_start_matches(['v', 'V']);
     let cand_clean = candidate_tag.trim().trim_start_matches(['v', 'V']);
@@ -61,21 +62,25 @@ pub fn is_newer_version(current: &str, candidate_tag: &str) -> bool {
     }
 }
 
-/// Parses a GitHub Releases API JSON payload and selects the first `.apk` asset if present.
+/// Parses a GitHub Releases API JSON payload and selects the preferred signed `.apk` asset.
 pub fn parse_github_release(json: &str) -> Result<ReleaseInfo, String> {
     let dto: GithubReleaseDto =
         serde_json::from_str(json).map_err(|e| format!("Invalid GitHub release payload: {e}"))?;
 
-    let apk_assets: Vec<GithubAssetDto> = dto
-        .assets
-        .into_iter()
-        .filter(|a| a.name.to_ascii_lowercase().ends_with(".apk"))
-        .collect();
-    let apk_asset = apk_assets
-        .iter()
-        .find(|a| !a.name.to_ascii_lowercase().contains("unsigned"))
-        .or_else(|| apk_assets.first())
-        .cloned();
+    let mut apk_asset: Option<GithubAssetDto> = None;
+    for asset in dto.assets {
+        let lower = asset.name.to_ascii_lowercase();
+        if !lower.ends_with(".apk") {
+            continue;
+        }
+        if !lower.contains("unsigned") {
+            apk_asset = Some(asset);
+            break;
+        }
+        if apk_asset.is_none() {
+            apk_asset = Some(asset);
+        }
+    }
 
     let clean_version = dto
         .tag_name
@@ -96,7 +101,7 @@ pub fn parse_github_release(json: &str) -> Result<ReleaseInfo, String> {
 
 /// Checks GitHub Releases for a version newer than `APP_VERSION`.
 pub async fn check_for_updates() -> Result<Option<ReleaseInfo>, String> {
-    let client = build_http_client()?;
+    let client = shared_http_client()?;
     let response = client
         .get(latest_release_api_url())
         .header("Accept", "application/vnd.github+json")
@@ -135,7 +140,7 @@ pub async fn download_apk(release: &ReleaseInfo) -> Result<String, String> {
         .as_deref()
         .unwrap_or("piap-calibration-update.apk");
 
-    let client = build_http_client()?;
+    let client = shared_http_client()?;
     let response = client
         .get(url)
         .send()
@@ -164,11 +169,16 @@ pub async fn download_apk(release: &ReleaseInfo) -> Result<String, String> {
     Ok(dest.display().to_string())
 }
 
-fn build_http_client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
-        .user_agent(format!("piap-calibration-mobile-suite/{APP_VERSION}"))
-        .build()
-        .map_err(|e| format!("Failed to build HTTP client: {e}"))
+fn shared_http_client() -> Result<&'static reqwest::Client, String> {
+    HTTP_CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .user_agent(format!("piap-calibration-mobile-suite/{APP_VERSION}"))
+                .build()
+                .map_err(|e| format!("Failed to build HTTP client: {e}"))
+        })
+        .as_ref()
+        .map_err(Clone::clone)
 }
 
 #[cfg(test)]
@@ -215,7 +225,7 @@ mod tests {
             info.apk_name.as_deref(),
             Some("piap-calibration-mobile-suite-v0.2.0.apk")
         );
-        assert_eq!(info.apk_size_bytes, Some(12345678));
+        assert_eq!(info.apk_size_bytes, Some(12_345_678));
     }
 
     #[test]

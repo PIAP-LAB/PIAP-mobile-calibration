@@ -1,10 +1,12 @@
 use dioxus::prelude::*;
 
 use piap_calibration_mobile_suite::bezier::BezierCurve;
-use piap_calibration_mobile_suite::models::{DeviceKind, DeviceStore};
+use piap_calibration_mobile_suite::models::{
+    nearest_humidity_slice, DeviceKind, DeviceStore, HumidityTempCurve,
+};
 
 use super::curve_chart::BezierChart;
-use super::{format_clean, format_signed, Screen};
+use super::{format_clean, format_signed, parse_num, Screen};
 
 /// Temperature Error Table screen: direct single-point lookup + Bezier curve.
 #[component]
@@ -13,8 +15,24 @@ pub fn TemperatureErrorTableView(
     mut screen: Signal<Screen>,
     device_id: String,
 ) -> Element {
-    let device_opt = store.read().find(&device_id).cloned();
-    let Some(device) = device_opt else {
+    let dev_id_memo = device_id.clone();
+    let device_data = use_memo(move || {
+        store
+            .read()
+            .find(&dev_id_memo)
+            .map(|dev| (dev.clone(), dev.curve()))
+    });
+
+    let data_guard = device_data.read();
+    let (def_from, def_to) = data_guard
+        .as_ref()
+        .and_then(|(_, curve)| curve.x_range())
+        .unwrap_or((0.0, 100.0));
+
+    let mut measured_input = use_signal(|| format_clean((def_from + def_to) * 0.5, 1));
+    let mut show_chart = use_signal(|| true);
+
+    let Some((device, curve)) = data_guard.as_ref() else {
         return rsx! {
             div { class: "page",
                 header { class: "sub-header",
@@ -30,12 +48,6 @@ pub fn TemperatureErrorTableView(
             }
         };
     };
-
-    let curve = device.curve();
-    let (def_from, def_to) = curve.x_range().unwrap_or((0.0, 100.0));
-
-    let mut measured_input = use_signal(|| format_clean((def_from + def_to) * 0.5, 1));
-    let mut show_chart = use_signal(|| true);
 
     let query_val = parse_num(&measured_input.read());
     let query_eval = query_val.map(|x| (x, curve.evaluate(x)));
@@ -139,12 +151,37 @@ pub fn HumidityErrorTableView(
     temp_device_id: String,
     humidity_device_id: String,
 ) -> Element {
-    let snapshot = store.read();
-    let temp_dev = snapshot.find(&temp_device_id).cloned();
-    let rh_dev = snapshot.find(&humidity_device_id).cloned();
-    drop(snapshot);
+    let pair_data = use_memo(move || {
+        let snapshot = store.read();
+        let temp_dev = snapshot.find(&temp_device_id)?.clone();
+        let rh_dev = snapshot.find(&humidity_device_id)?.clone();
+        let t_curve = temp_dev.curve();
+        let rh_slices = rh_dev.effective_humidity_curves();
+        let rh_curves: Vec<BezierCurve> = rh_slices.iter().map(HumidityTempCurve::curve).collect();
+        Some((temp_dev, t_curve, rh_dev, rh_slices, rh_curves))
+    });
 
-    let (Some(temp_dev), Some(rh_dev)) = (temp_dev, rh_dev) else {
+    let pair_guard = pair_data.read();
+    let (default_t_init, default_rh_init) = pair_guard
+        .as_ref()
+        .map(|(_, t_curve, _, rh_slices, _)| {
+            let (t_lo, t_hi) = t_curve.x_range().unwrap_or((15.0, 35.0));
+            let (rh_lo, rh_hi) = rh_slices
+                .first()
+                .and_then(HumidityTempCurve::range)
+                .unwrap_or((10.0, 90.0));
+            let t_mid = rh_slices
+                .get(rh_slices.len() / 2)
+                .map_or_else(|| (t_lo + t_hi) * 0.5, |c| c.temperature_c);
+            (t_mid, (rh_lo + rh_hi) * 0.5)
+        })
+        .unwrap_or((25.0, 50.0));
+
+    let mut measured_t = use_signal(|| format_clean(default_t_init, 1));
+    let mut measured_rh = use_signal(|| format_clean(default_rh_init, 1));
+    let mut show_charts = use_signal(|| true);
+
+    let Some((temp_dev, t_curve, rh_dev, rh_slices, rh_curves)) = pair_guard.as_ref() else {
         return rsx! {
             div { class: "page",
                 header { class: "sub-header",
@@ -161,50 +198,33 @@ pub fn HumidityErrorTableView(
         };
     };
 
-    let t_curve = temp_dev.curve();
-    let rh_curves = rh_dev.effective_humidity_curves();
-
-    let (t_lo, t_hi) = t_curve.x_range().unwrap_or((15.0, 35.0));
-    let (def_rh_lo, def_rh_hi) = rh_curves
-        .first()
-        .and_then(|c| c.range())
-        .unwrap_or((10.0, 90.0));
-
-    let default_t_init = rh_curves
-        .get(rh_curves.len() / 2)
-        .map(|c| c.temperature_c)
-        .unwrap_or_else(|| (t_lo + t_hi) * 0.5);
-
-    let mut measured_t = use_signal(|| format_clean(default_t_init, 1));
-    let mut measured_rh = use_signal(|| format_clean((def_rh_lo + def_rh_hi) * 0.5, 1));
-    let mut show_charts = use_signal(|| true);
-
     let q_t = parse_num(&measured_t.read());
     let q_rh = parse_num(&measured_rh.read());
     let eval_t = q_t.map(|x| (x, t_curve.evaluate(x)));
 
-    let target_temp_c = eval_t
-        .map(|(tx, te)| tx + te.correction)
-        .unwrap_or(default_t_init);
-    let matched_opt = rh_dev.nearest_humidity_curve(target_temp_c);
-    let matched_temp_c = matched_opt
-        .as_ref()
-        .map(|m| m.curve_slice.temperature_c)
-        .unwrap_or(25.0);
-    let matched_rh_curve: BezierCurve = matched_opt
-        .as_ref()
-        .map(|m| m.curve_slice.curve())
-        .unwrap_or_else(|| BezierCurve::from_points(&[]));
+    let target_temp_c = eval_t.map_or(default_t_init, |(tx, te)| tx + te.correction);
+    let matched_slice = nearest_humidity_slice(rh_slices, target_temp_c);
+    let matched_idx = matched_slice.and_then(|(slice, _)| {
+        rh_slices
+            .iter()
+            .position(|s| (s.temperature_c - slice.temperature_c).abs() < 1e-12)
+    });
+
+    let matched_temp_c = matched_slice.map_or(25.0, |(s, _)| s.temperature_c);
+    let empty_curve = BezierCurve::from_points(&[]);
+    let matched_rh_curve = matched_idx
+        .and_then(|i| rh_curves.get(i))
+        .unwrap_or(&empty_curve);
 
     let eval_rh = q_rh.map(|x| (x, matched_rh_curve.evaluate(x)));
 
-    let match_reason = matched_opt.as_ref().map(|m| {
-        if m.delta_temp_c.abs() < 1e-6 {
+    let match_reason = matched_slice.map(|(_, delta_temp_c)| {
+        if delta_temp_c.abs() < 1e-6 {
             "exact hit".to_string()
-        } else if m.delta_temp_c > 0.0 {
-            format!("rounded up {} °C", format_signed(m.delta_temp_c, 2))
+        } else if delta_temp_c > 0.0 {
+            format!("rounded up {} °C", format_signed(delta_temp_c, 2))
         } else {
-            format!("rounded down {} °C", format_signed(m.delta_temp_c, 2))
+            format!("rounded down {} °C", format_signed(delta_temp_c, 2))
         }
     });
 
@@ -275,7 +295,7 @@ pub fn HumidityErrorTableView(
                             span { class: "match-detail", " ({reason})" }
                         }
                         div { class: "temp-chips",
-                            for slice in rh_curves.iter() {
+                            for slice in rh_slices.iter() {
                                 {
                                     let is_hit = (slice.temperature_c - matched_temp_c).abs() < 1e-6;
                                     let cls = if is_hit {
@@ -360,12 +380,4 @@ pub fn HumidityErrorTableView(
             }
         }
     }
-}
-
-fn parse_num(raw: &str) -> Option<f64> {
-    raw.trim()
-        .replace(',', ".")
-        .parse::<f64>()
-        .ok()
-        .filter(|v| v.is_finite())
 }
