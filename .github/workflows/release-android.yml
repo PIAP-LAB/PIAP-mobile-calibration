@@ -61,13 +61,28 @@ jobs:
           distribution: "temurin"
           java-version: "17"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android NDK, Build-Tools, and CMake
+      - name: Configure Android SDK, NDK, Build-Tools, and CMake
+        shell: bash
         run: |
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "ndk;26.3.11579264" "platforms;android-34" "build-tools;34.0.0" "cmake;3.22.1"
+          set -euo pipefail
+          SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$(find "$SDK_DIR/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)"
+          if [[ -z "$SDKMANAGER" ]]; then
+            echo "::error::sdkmanager not found under $SDK_DIR/cmdline-tools"
+            exit 1
+          fi
+          echo "Using SDK_DIR=$SDK_DIR and SDKMANAGER=$SDKMANAGER"
+
+          yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses >/dev/null || true
+          "$SDKMANAGER" --sdk_root="$SDK_DIR" "ndk;26.3.11579264" "platforms;android-34" "build-tools;34.0.0" "cmake;3.22.1"
+
+          NDK_DIR="$SDK_DIR/ndk/26.3.11579264"
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+          echo "$SDK_DIR/platform-tools" >> "$GITHUB_PATH"
+          echo "$SDK_DIR/build-tools/34.0.0" >> "$GITHUB_PATH"
 
       - name: Install Rust toolchain with Android targets
         uses: dtolnay/rust-toolchain@stable
@@ -95,18 +110,23 @@ jobs:
           tool: dioxus-cli@0.6.3
 
       - name: Build Android Release APK
+        shell: bash
         run: |
           set -euo pipefail
-          SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
-          export ANDROID_HOME="$SDK_DIR"
-          export ANDROID_SDK_ROOT="$SDK_DIR"
-          export NDK_HOME="$SDK_DIR/ndk/$(ls -1 "$SDK_DIR/ndk" | sort -V | tail -n 1)"
-          export ANDROID_NDK_HOME="$NDK_HOME"
-          echo "Using ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT NDK_HOME=$NDK_HOME"
           dx build --platform android --release --no-default-features --features mobile --arch arm64 --device true
+          APK_FOUND="$(find target/dx -type f -name '*.apk' | head -n 1 || true)"
+          if [[ -z "$APK_FOUND" ]]; then
+            GRADLEW="$(find target/dx -type f -name gradlew | head -n 1 || true)"
+            if [[ -n "$GRADLEW" ]]; then
+              echo "Running Gradle assembleRelease fallback via $GRADLEW"
+              chmod +x "$GRADLEW"
+              (cd "$(dirname "$GRADLEW")" && ./gradlew assembleRelease)
+            fi
+          fi
 
       - name: Zipalign and Sign APK
         id: sign
+        shell: bash
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -116,7 +136,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
 
           RAW_APK="$(find target/dx -type f -name '*release*.apk' | head -n 1 || true)"
           if [[ -z "$RAW_APK" ]]; then
@@ -132,7 +152,7 @@ jobs:
           "$BUILD_TOOLS/zipalign" -p -f -v 4 "$RAW_APK" aligned.apk
 
           if [[ -n "${ANDROID_KEYSTORE_BASE64:-}" ]]; then
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > release.jks
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > release.jks
             OUT_APK="dist/piap-calibration-mobile-suite-${TAG_NAME}-signed.apk"
             "$BUILD_TOOLS/apksigner" sign \
               --ks release.jks \
