@@ -36,20 +36,18 @@ pub fn normalize_store(mut store: DeviceStore) -> DeviceStore {
     store
 }
 
-/// Loads saved devices from disk, seeding starter devices if no store exists yet.
+/// Loads saved devices from disk, returning an empty store if none exists yet.
 pub fn load_store() -> DeviceStore {
     let path = store_file_path();
     if !path.exists() {
-        let seeded = DeviceStore::default_seeded();
-        let _ = save_store(&seeded);
-        return seeded;
+        return DeviceStore::default();
     }
 
     match fs::read_to_string(&path) {
         Ok(raw) => serde_json::from_str(&raw)
             .map(normalize_store)
-            .unwrap_or_else(|_| DeviceStore::default_seeded()),
-        Err(_) => DeviceStore::default_seeded(),
+            .unwrap_or_default(),
+        Err(_) => DeviceStore::default(),
     }
 }
 
@@ -74,8 +72,8 @@ mod tests {
         let store = DeviceStore {
             devices: vec![
                 Device::new(
-                    "T3",
-                    "Keithley 2002 with a spare probe T3",
+                    "TEMP-1",
+                    "Test Temperature Sensor",
                     DeviceKind::Temperature,
                     vec![
                         CorrectionPoint { x: 0.0, y: 0.03 },
@@ -83,8 +81,8 @@ mod tests {
                     ],
                 ),
                 Device::new_humidity(
-                    "H1",
-                    "Rotronic HC2A-S",
+                    "HUM-1",
+                    "Test Humidity Sensor",
                     vec![
                         HumidityTempCurve {
                             temperature_c: 20.0,

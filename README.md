@@ -5,12 +5,11 @@ A pure-Rust mobile application built with **Dioxus 0.6** for generating Temperat
 ## Features
 
 - **Launch Workflow**: Immediately asks whether you need a **Temperature** (`°C`) or **Humidity** (`%RH`) error table.
-  - **Temperature mode**: Proceeds directly to temperature device selection, then opens the direct lookup calculator + step error table.
-  - **Humidity mode**: Opens a **top/bottom split view** — **Top** for selecting the Temperature device, **Bottom** for selecting the Humidity device — then opens the combined Temperature + Humidity lookup calculator and step error tables (`%RH`, `°C`, and Paired `T × RH`).
+  - **Temperature mode**: Proceeds directly to temperature device selection, then opens the direct lookup calculator and Bezier curve.
+  - **Humidity mode**: Opens a **top/bottom split view** — **Top** for selecting the Temperature device, **Bottom** for selecting the Humidity device — then selects the nearest temperature-coupled humidity Bezier curve by rounding the corrected temperature up or down.
 - **Device Management in Main Menu**:
   - Add, edit, or delete calibration devices directly from the main menu.
-  - Store each device's **Shortened Code** (e.g., `T3`), **Full Name** (e.g., `Keithley 2002 with a spare probe T3`), measurement kind (`Temperature` / `Humidity`), and calibration correction points `(Measured, Correction)`.
-  - Pre-seeded with editable starter devices (`T3` and `H1`) on first launch.
+  - Store each device's **Shortened Code**, **Full Name**, measurement kind (`Temperature` / `Humidity`), and calibration correction points `(Measured, Correction)` (per reference temperature for Humidity devices).
 - **Piecewise Monotone Cubic Bezier Spline**:
   - Uses Fritsch–Carlson monotone cubic Hermite tangents converted into exact cubic Bezier segments `(P0, C1, C2, P3)`.
   - Passes through every entered calibration point without overshoot or ringing.
@@ -99,3 +98,7 @@ Without signing secrets configured, CI signs APKs with an ephemeral dev keystore
    - `ANDROID_KEYSTORE_PASSWORD`: keystore password
    - `ANDROID_KEY_ALIAS`: `piap-release`
    - `ANDROID_KEY_PASSWORD`: key password
+
+## License
+
+Licensed under the [MIT License](LICENSE) — Copyright (c) 2026 **Sieć Badawcza Łukasiewicz PIAP** and **Faiafokkusu**.

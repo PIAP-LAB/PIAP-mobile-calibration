@@ -3,6 +3,7 @@ name = "piap_calibration_mobile_suite"
 version = "0.1.0"
 edition = "2021"
 description = "PIAP Calibration Mobile Suite for temperature and humidity error tables using monotone cubic Bezier curves with GitHub Releases auto-update."
+authors = ["Sieć Badawcza Łukasiewicz PIAP", "Faiafokkusu"]
 license = "MIT"
 
 [dependencies]

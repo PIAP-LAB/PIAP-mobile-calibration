@@ -187,7 +187,7 @@ mod tests {
             CorrectionPoint { x: 26.0, y: -0.1 },
         ]);
         let rh_device = Device::new_humidity(
-            "H1",
+            "HUM-1",
             "Coupled RH Probe",
             vec![
                 HumidityTempCurve {

@@ -237,57 +237,6 @@ pub struct DeviceStore {
 }
 
 impl DeviceStore {
-    /// Starter devices seeded on first launch so temperature and humidity workflows work immediately.
-    pub fn default_seeded() -> Self {
-        Self {
-            devices: vec![
-                Device::new(
-                    "T3",
-                    "Keithley 2002 with a spare probe T3",
-                    DeviceKind::Temperature,
-                    vec![
-                        CorrectionPoint { x: -20.0, y: 0.12 },
-                        CorrectionPoint { x: 0.0, y: 0.03 },
-                        CorrectionPoint { x: 25.0, y: -0.05 },
-                        CorrectionPoint { x: 50.0, y: -0.11 },
-                        CorrectionPoint { x: 100.0, y: 0.08 },
-                    ],
-                ),
-                Device::new_humidity(
-                    "H1",
-                    "Rotronic HC2A-S Reference Probe H1",
-                    vec![
-                        HumidityTempCurve {
-                            temperature_c: 20.0,
-                            corrections: vec![
-                                CorrectionPoint { x: 20.0, y: 0.70 },
-                                CorrectionPoint { x: 50.0, y: 0.05 },
-                                CorrectionPoint { x: 80.0, y: -0.75 },
-                            ],
-                        },
-                        HumidityTempCurve {
-                            temperature_c: 25.0,
-                            corrections: vec![
-                                CorrectionPoint { x: 15.0, y: 0.85 },
-                                CorrectionPoint { x: 35.0, y: 0.30 },
-                                CorrectionPoint { x: 65.0, y: -0.40 },
-                                CorrectionPoint { x: 90.0, y: -1.15 },
-                            ],
-                        },
-                        HumidityTempCurve {
-                            temperature_c: 40.0,
-                            corrections: vec![
-                                CorrectionPoint { x: 20.0, y: 1.10 },
-                                CorrectionPoint { x: 50.0, y: 0.25 },
-                                CorrectionPoint { x: 80.0, y: -0.95 },
-                            ],
-                        },
-                    ],
-                ),
-            ],
-        }
-    }
-
     /// Finds a device by its unique ID.
     pub fn find(&self, id: &str) -> Option<&Device> {
         self.devices.iter().find(|d| d.id == id)
@@ -321,8 +270,8 @@ mod tests {
 
     fn sample_humidity_device() -> Device {
         Device::new_humidity(
-            "H1",
-            "Sample Probe",
+            "HUM-TEST",
+            "Test Humidity Sensor",
             vec![
                 HumidityTempCurve {
                     temperature_c: 20.0,

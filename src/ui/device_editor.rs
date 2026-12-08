@@ -169,7 +169,7 @@ pub fn DeviceEditorView(
                 input {
                     class: "input",
                     r#type: "text",
-                    placeholder: if current_kind == DeviceKind::Temperature { "e.g. T3" } else { "e.g. H1" },
+                    placeholder: if current_kind == DeviceKind::Temperature { "e.g. T-01" } else { "e.g. RH-01" },
                     value: "{code}",
                     oninput: move |evt| {
                         code.set(evt.value());
@@ -182,9 +182,9 @@ pub fn DeviceEditorView(
                     class: "input",
                     r#type: "text",
                     placeholder: if current_kind == DeviceKind::Temperature {
-                        "e.g. Keithley 2002 with a spare probe T3"
+                        "Enter full temperature device name"
                     } else {
-                        "e.g. Rotronic HC2A-S Reference Probe H1"
+                        "Enter full humidity device name"
                     },
                     value: "{full_name}",
                     oninput: move |evt| {
@@ -446,7 +446,7 @@ pub fn DeviceEditorView(
                         let selected_kind = *kind.read();
 
                         if c.is_empty() {
-                            error_msg.set(Some("Shortened code is required (e.g. T3).".to_string()));
+                            error_msg.set(Some("Shortened code is required.".to_string()));
                             return;
                         }
                         if fnm.is_empty() {
