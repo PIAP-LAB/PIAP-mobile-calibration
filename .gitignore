@@ -1,0 +1,12 @@
+/target
+/.dx
+*.apk
+*.aab
+*.jks
+*.keystore
+.gradle/
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+piap_calibration_data/

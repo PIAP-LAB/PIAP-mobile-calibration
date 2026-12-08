@@ -1,0 +1,13 @@
+[application]
+name = "PIAP Calibration Suite"
+default_platform = "mobile"
+asset_dir = "assets"
+
+[bundle]
+identifier = "pl.piap.calibration"
+publisher = "PIAP"
+icon = ["assets/piap-icon.png", "assets/piap-icon.ico"]
+
+[bundle.android]
+min_sdk_version = 24
+target_sdk_version = 34
