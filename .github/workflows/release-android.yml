@@ -85,7 +85,7 @@ jobs:
             armv7-linux-androideabi
             x86_64-linux-android
 
-      - name: Cache Cargo, Gradle, and Rust target
+      - name: Cache Cargo and Gradle
         uses: actions/cache@v4
         with:
           path: |
@@ -93,8 +93,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             ~/.gradle/caches
-            target
-          key: ${{ runner.os }}-android-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
+          key: ${{ runner.os }}-android-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-android-
 
@@ -104,20 +103,19 @@ jobs:
           tool: dioxus-cli@0.6.3
 
       - name: Build Android Release APK
-        env:
-          ANDROID_HOME: ${{ steps.setup-android.outputs.android-home }}
-          ANDROID_SDK_ROOT: ${{ steps.setup-android.outputs.android-home }}
         run: |
           set -euo pipefail
-          export NDK_HOME="$ANDROID_SDK_ROOT/ndk/$(ls -1 "$ANDROID_SDK_ROOT/ndk" | sort -V | tail -n 1)"
+          SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          export ANDROID_HOME="$SDK_DIR"
+          export ANDROID_SDK_ROOT="$SDK_DIR"
+          export NDK_HOME="$SDK_DIR/ndk/$(ls -1 "$SDK_DIR/ndk" | sort -V | tail -n 1)"
           export ANDROID_NDK_HOME="$NDK_HOME"
-          echo "Using NDK_HOME=$NDK_HOME"
+          echo "Using ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT NDK_HOME=$NDK_HOME"
           dx build --platform android --release --no-default-features --features mobile --arch arm64 --device true
 
       - name: Zipalign and Sign APK
         id: sign
         env:
-          ANDROID_SDK_ROOT: ${{ steps.setup-android.outputs.android-home }}
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -126,6 +124,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
+          SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
 
           RAW_APK="$(find target/dx -type f -name '*release*.apk' | head -n 1 || true)"
           if [[ -z "$RAW_APK" ]]; then
@@ -137,7 +136,7 @@ jobs:
           fi
           echo "Found built APK: $RAW_APK"
 
-          BUILD_TOOLS="$ANDROID_SDK_ROOT/build-tools/34.0.0"
+          BUILD_TOOLS="$SDK_DIR/build-tools/34.0.0"
           "$BUILD_TOOLS/zipalign" -p -f -v 4 "$RAW_APK" aligned.apk
 
           if [[ -n "${ANDROID_KEYSTORE_BASE64:-}" ]]; then

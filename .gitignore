@@ -5,6 +5,7 @@
 *.jks
 *.keystore
 *.base64.txt
+*.credentials.txt
 .gradle/
 .DS_Store
 Thumbs.db
