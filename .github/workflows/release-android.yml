@@ -111,17 +111,25 @@ jobs:
 
       - name: Build Android Release APK
         shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
           dx build --platform android --release --no-default-features --features mobile --arch arm64 --device true
-          APK_FOUND="$(find target/dx -type f -name '*.apk' | head -n 1 || true)"
-          if [[ -z "$APK_FOUND" ]]; then
-            GRADLEW="$(find target/dx -type f -name gradlew | head -n 1 || true)"
-            if [[ -n "$GRADLEW" ]]; then
-              echo "Running Gradle assembleRelease fallback via $GRADLEW"
-              chmod +x "$GRADLEW"
-              (cd "$(dirname "$GRADLEW")" && ./gradlew assembleRelease)
-            fi
+          GRADLEW="$(find target/dx -type f -name gradlew | head -n 1 || true)"
+          if [[ -n "$GRADLEW" ]]; then
+            GRADLE_ROOT="$(dirname "$GRADLEW")"
+            echo "Injecting PIAP 'P' launcher icon and version ${VERSION} (${GITHUB_RUN_NUMBER}) into ${GRADLE_ROOT}"
+            python3 -m pip install --quiet pillow
+            python3 scripts/inject_android_icon.py \
+              --icon assets/piap-icon.png \
+              --gradle-root "$GRADLE_ROOT" \
+              --version-code "${GITHUB_RUN_NUMBER}" \
+              --version-name "${VERSION}"
+            chmod +x "$GRADLEW"
+            (cd "$GRADLE_ROOT" && ./gradlew assembleRelease)
+          else
+            echo "::warning::gradlew not found under target/dx; skipping launcher icon injection."
           fi
 
       - name: Zipalign and Sign APK
@@ -138,9 +146,12 @@ jobs:
           mkdir -p dist
           SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
 
-          RAW_APK="$(find target/dx -type f -name '*release*.apk' | head -n 1 || true)"
+          RAW_APK="$(find target/dx -type f -path '*/build/outputs/apk/release/*.apk' -printf '%T@ %p\n' | sort -nr | head -n 1 | cut -d' ' -f2- || true)"
           if [[ -z "$RAW_APK" ]]; then
-            RAW_APK="$(find target/dx -type f -name '*.apk' | head -n 1 || true)"
+            RAW_APK="$(find target/dx -type f -name '*release*.apk' -printf '%T@ %p\n' | sort -nr | head -n 1 | cut -d' ' -f2- || true)"
+          fi
+          if [[ -z "$RAW_APK" ]]; then
+            RAW_APK="$(find target/dx -type f -name '*.apk' -printf '%T@ %p\n' | sort -nr | head -n 1 | cut -d' ' -f2- || true)"
           fi
           if [[ -z "$RAW_APK" ]]; then
             echo "::error::No APK found under target/dx"
