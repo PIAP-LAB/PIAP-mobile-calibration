@@ -4,14 +4,6 @@ on:
   push:
     branches:
       - "main"
-    paths:
-      - "src/**"
-      - "assets/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "Dioxus.toml"
-      - ".github/workflows/release-android.yml"
-  push:
     tags:
       - "v*"
   workflow_dispatch:
@@ -153,7 +145,7 @@ jobs:
               --out "$OUT_APK" \
               aligned.apk
             rm -f release.jks
-            echo "signing_mode=release" >> "$GITHUB_OUTPUT"
+            echo "release_note=" >> "$GITHUB_OUTPUT"
           else
             echo "::warning::ANDROID_KEYSTORE_BASE64 secret is not set; signing APK with an ephemeral dev keystore."
             keytool -genkeypair -v \
@@ -177,7 +169,7 @@ jobs:
               --out "$OUT_APK" \
               aligned.apk
             rm -f dev-ephemeral.jks
-            echo "signing_mode=dev" >> "$GITHUB_OUTPUT"
+            echo "release_note=Signed with an ephemeral CI keystore. Configure ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD secrets for persistent release signing." >> "$GITHUB_OUTPUT"
           fi
 
           rm -f aligned.apk
@@ -192,7 +184,7 @@ jobs:
           name: "PIAP Calibration Suite ${{ steps.version.outputs.tag_name }}"
           make_latest: true
           generate_release_notes: true
-          body: ${{ steps.sign.outputs.signing_mode == 'dev' && '> **Note:** Signed with an ephemeral CI keystore because `ANDROID_KEYSTORE_BASE64` is not configured yet. Configure the 4 Android signing secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`) for seamless in-place APK upgrades.' || '' }}
+          body: ${{ steps.sign.outputs.release_note }}
           files: |
             dist/*.apk
             dist/*.sha256
