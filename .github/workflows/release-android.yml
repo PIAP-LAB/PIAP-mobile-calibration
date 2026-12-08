@@ -125,7 +125,8 @@ jobs:
               --icon assets/piap-icon.png \
               --gradle-root "$GRADLE_ROOT" \
               --version-code "${GITHUB_RUN_NUMBER}" \
-              --version-name "${VERSION}"
+              --version-name "${VERSION}" \
+              --app-name "PIAP calibration"
             chmod +x "$GRADLEW"
             (cd "$GRADLE_ROOT" && ./gradlew assembleRelease)
           else

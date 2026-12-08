@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import re
 from pathlib import Path
+from xml.sax.saxutils import escape
 from PIL import Image, ImageDraw
 
 LEGACY_DENSITIES = {
@@ -159,6 +160,55 @@ def patch_manifest(manifest_path: Path) -> None:
     manifest_path.write_text(text, encoding="utf-8")
 
 
+def patch_app_name(res_dir: Path, manifest_path: Path, app_name: str) -> None:
+    """Set `app_name` in `values/strings.xml` and point `android:label` in `AndroidManifest.xml` to it."""
+    values_dir = res_dir / "values"
+    values_dir.mkdir(parents=True, exist_ok=True)
+    strings_path = values_dir / "strings.xml"
+    escaped = escape(app_name)
+
+    if strings_path.exists():
+        strings_text = strings_path.read_text(encoding="utf-8")
+        if re.search(r'<string\s+name="app_name"[^>]*>.*?</string>', strings_text, flags=re.DOTALL):
+            strings_text = re.sub(
+                r'<string\s+name="app_name"[^>]*>.*?</string>',
+                f'<string name="app_name">{escaped}</string>',
+                strings_text,
+                flags=re.DOTALL,
+            )
+        else:
+            strings_text = re.sub(
+                r"</resources>",
+                f'    <string name="app_name">{escaped}</string>\n</resources>',
+                strings_text,
+                count=1,
+            )
+    else:
+        strings_text = (
+            '<?xml version="1.0" encoding="utf-8"?>\n'
+            "<resources>\n"
+            f'    <string name="app_name">{escaped}</string>\n'
+            "</resources>\n"
+        )
+    strings_path.write_text(strings_text, encoding="utf-8")
+
+    manifest_text = manifest_path.read_text(encoding="utf-8")
+    if re.search(r'android:label\s*=\s*"[^"]*"', manifest_text):
+        manifest_text = re.sub(
+            r'android:label\s*=\s*"[^"]*"',
+            'android:label="@string/app_name"',
+            manifest_text,
+        )
+    else:
+        manifest_text = re.sub(
+            r"<application\b",
+            '<application android:label="@string/app_name"',
+            manifest_text,
+            count=1,
+        )
+    manifest_path.write_text(manifest_text, encoding="utf-8")
+
+
 def patch_gradle_version(app_dir: Path, version_code: int, version_name: str) -> None:
     """Update `versionCode` and `versionName` in `build.gradle.kts` or `build.gradle`."""
     for name in ("build.gradle.kts", "build.gradle"):
@@ -181,6 +231,7 @@ def main() -> None:
     parser.add_argument("--gradle-root", type=Path, required=True)
     parser.add_argument("--version-code", type=int, required=True)
     parser.add_argument("--version-name", type=str, required=True)
+    parser.add_argument("--app-name", type=str, default="PIAP calibration")
     args = parser.parse_args()
 
     app_dir = find_app_dir(args.gradle_root)
@@ -190,8 +241,12 @@ def main() -> None:
     glyph = extract_p_glyph(args.icon)
     inject_icons(res_dir, glyph)
     patch_manifest(manifest_path)
+    patch_app_name(res_dir, manifest_path, args.app_name)
     patch_gradle_version(app_dir, args.version_code, args.version_name)
-    print(f"Injected PIAP 'P' launcher icon and version {args.version_name} ({args.version_code}) into {app_dir}")
+    print(
+        f"Injected PIAP 'P' launcher icon, app_name='{args.app_name}', "
+        f"and version {args.version_name} ({args.version_code}) into {app_dir}"
+    )
 
 
 if __name__ == "__main__":
