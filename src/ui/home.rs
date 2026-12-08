@@ -44,7 +44,7 @@ pub fn HomeView(
                     span { class: "version-pill", "v{APP_VERSION}" }
                     button {
                         class: "btn-pill-update",
-                        onclick: move |_| trigger_update_check(update_status),
+                        onclick: move |_| trigger_update_check(update_status, false),
                         if let Some(label) = status_label {
                             "{label}"
                         } else {

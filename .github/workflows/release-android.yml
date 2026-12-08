@@ -2,9 +2,28 @@ name: Release Android APK
 
 on:
   push:
+    branches:
+      - "main"
+    paths:
+      - "src/**"
+      - "assets/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "Dioxus.toml"
+      - ".github/workflows/release-android.yml"
+  push:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Optional semver release version (e.g. 0.2.0 or v0.2.0)"
+        required: false
+        type: string
+
+concurrency:
+  group: release-android
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -16,19 +35,47 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Compute release version and patch Cargo.toml
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
+            TAG_NAME="${GITHUB_REF_NAME}"
+            VERSION="${TAG_NAME#v}"
+          elif [[ -n "${{ inputs.version }}" ]]; then
+            RAW_VER="${{ inputs.version }}"
+            VERSION="${RAW_VER#v}"
+            TAG_NAME="v${VERSION}"
+          else
+            BASE_VER="$(grep -E '^version\s*=' Cargo.toml | head -n 1 | sed -E 's/.*"([0-9]+\.[0-9]+).*/\1/')"
+            VERSION="${BASE_VER}.${GITHUB_RUN_NUMBER}"
+            TAG_NAME="v${VERSION}"
+          fi
+
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([+-].+)?$ ]]; then
+            echo "::error::Invalid semantic version '$VERSION'"
+            exit 1
+          fi
+
+          sed -i -E "0,/^version = \".*\"/s//version = \"${VERSION}\"/" Cargo.toml
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "Prepared release ${TAG_NAME} (Cargo version ${VERSION})"
+
       - name: Set up Java JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: "temurin"
           java-version: "17"
 
-      - name: Set up Android SDK & NDK
+      - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Install Android NDK
+      - name: Install Android NDK, Build-Tools, and CMake
         run: |
           yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "ndk;26.3.11579264" "platforms;android-34" "build-tools;34.0.0"
+          sdkmanager "ndk;26.3.11579264" "platforms;android-34" "build-tools;34.0.0" "cmake;3.22.1"
 
       - name: Install Rust toolchain with Android targets
         uses: dtolnay/rust-toolchain@stable
@@ -38,47 +85,121 @@ jobs:
             armv7-linux-androideabi
             x86_64-linux-android
 
+      - name: Cache Cargo, Gradle, and Rust target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            ~/.gradle/caches
+            target
+          key: ${{ runner.os }}-android-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-android-
+
       - name: Install Dioxus CLI
         uses: taiki-e/install-action@v2
         with:
-          tool: dioxus-cli
+          tool: dioxus-cli@0.6.3
 
       - name: Build Android Release APK
         env:
           ANDROID_HOME: ${{ steps.setup-android.outputs.android-home }}
           ANDROID_SDK_ROOT: ${{ steps.setup-android.outputs.android-home }}
         run: |
+          set -euo pipefail
           export NDK_HOME="$ANDROID_SDK_ROOT/ndk/$(ls -1 "$ANDROID_SDK_ROOT/ndk" | sort -V | tail -n 1)"
+          export ANDROID_NDK_HOME="$NDK_HOME"
           echo "Using NDK_HOME=$NDK_HOME"
-          dx build --platform android --release
+          dx build --platform android --release --no-default-features --features mobile --arch arm64 --device true
 
-      - name: Collect APK and generate SHA256
-        id: collect
+      - name: Zipalign and Sign APK
+        id: sign
+        env:
+          ANDROID_SDK_ROOT: ${{ steps.setup-android.outputs.android-home }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          TAG_NAME: ${{ steps.version.outputs.tag_name }}
         run: |
+          set -euo pipefail
           mkdir -p dist
-          APK_PATH="$(find target/dx -type f -name '*.apk' | head -n 1)"
-          if [ -z "$APK_PATH" ]; then
-            echo "No APK found under target/dx"
+
+          RAW_APK="$(find target/dx -type f -name '*release*.apk' | head -n 1 || true)"
+          if [[ -z "$RAW_APK" ]]; then
+            RAW_APK="$(find target/dx -type f -name '*.apk' | head -n 1 || true)"
+          fi
+          if [[ -z "$RAW_APK" ]]; then
+            echo "::error::No APK found under target/dx"
             exit 1
           fi
-          TAG_NAME="${GITHUB_REF_NAME:-dev}"
-          OUT_APK="dist/piap-calibration-mobile-suite-${TAG_NAME}.apk"
-          cp "$APK_PATH" "$OUT_APK"
+          echo "Found built APK: $RAW_APK"
+
+          BUILD_TOOLS="$ANDROID_SDK_ROOT/build-tools/34.0.0"
+          "$BUILD_TOOLS/zipalign" -p -f -v 4 "$RAW_APK" aligned.apk
+
+          if [[ -n "${ANDROID_KEYSTORE_BASE64:-}" ]]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > release.jks
+            OUT_APK="dist/piap-calibration-mobile-suite-${TAG_NAME}-signed.apk"
+            "$BUILD_TOOLS/apksigner" sign \
+              --ks release.jks \
+              --ks-pass "pass:${ANDROID_KEYSTORE_PASSWORD}" \
+              --ks-key-alias "${ANDROID_KEY_ALIAS}" \
+              --key-pass "pass:${ANDROID_KEY_PASSWORD}" \
+              --v1-signing-enabled true \
+              --v2-signing-enabled true \
+              --v3-signing-enabled true \
+              --out "$OUT_APK" \
+              aligned.apk
+            rm -f release.jks
+            echo "signing_mode=release" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::ANDROID_KEYSTORE_BASE64 secret is not set; signing APK with an ephemeral dev keystore."
+            keytool -genkeypair -v \
+              -keystore dev-ephemeral.jks \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 3650 \
+              -dname "CN=PIAP Calibration Dev, OU=PIAP-LAB, O=PIAP, C=PL"
+            OUT_APK="dist/piap-calibration-mobile-suite-${TAG_NAME}-dev-signed.apk"
+            "$BUILD_TOOLS/apksigner" sign \
+              --ks dev-ephemeral.jks \
+              --ks-pass pass:android \
+              --ks-key-alias androiddebugkey \
+              --key-pass pass:android \
+              --v1-signing-enabled true \
+              --v2-signing-enabled true \
+              --v3-signing-enabled true \
+              --out "$OUT_APK" \
+              aligned.apk
+            rm -f dev-ephemeral.jks
+            echo "signing_mode=dev" >> "$GITHUB_OUTPUT"
+          fi
+
+          rm -f aligned.apk
+          "$BUILD_TOOLS/apksigner" verify --verbose "$OUT_APK"
           sha256sum "$OUT_APK" > "${OUT_APK}.sha256"
           ls -lh dist
 
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ steps.version.outputs.tag_name }}
+          name: "PIAP Calibration Suite ${{ steps.version.outputs.tag_name }}"
+          make_latest: true
           generate_release_notes: true
+          body: ${{ steps.sign.outputs.signing_mode == 'dev' && '> **Note:** Signed with an ephemeral CI keystore because `ANDROID_KEYSTORE_BASE64` is not configured yet. Configure the 4 Android signing secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`) for seamless in-place APK upgrades.' || '' }}
           files: |
             dist/*.apk
             dist/*.sha256
 
-      - name: Upload APK artifact on manual dispatch
-        if: "!startsWith(github.ref, 'refs/tags/v')"
+      - name: Upload APK workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: piap-calibration-android-apk
+          name: piap-calibration-android-apk-${{ steps.version.outputs.tag_name }}
           path: dist/*

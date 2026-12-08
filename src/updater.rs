@@ -44,7 +44,7 @@ struct GithubReleaseDto {
     assets: Vec<GithubAssetDto>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct GithubAssetDto {
     name: String,
     browser_download_url: String,
@@ -66,10 +66,16 @@ pub fn parse_github_release(json: &str) -> Result<ReleaseInfo, String> {
     let dto: GithubReleaseDto =
         serde_json::from_str(json).map_err(|e| format!("Invalid GitHub release payload: {e}"))?;
 
-    let apk_asset = dto
+    let apk_assets: Vec<GithubAssetDto> = dto
         .assets
         .into_iter()
-        .find(|a| a.name.to_ascii_lowercase().ends_with(".apk"));
+        .filter(|a| a.name.to_ascii_lowercase().ends_with(".apk"))
+        .collect();
+    let apk_asset = apk_assets
+        .iter()
+        .find(|a| !a.name.to_ascii_lowercase().contains("unsigned"))
+        .or_else(|| apk_assets.first())
+        .cloned();
 
     let clean_version = dto
         .tag_name
@@ -210,5 +216,35 @@ mod tests {
             Some("piap-calibration-mobile-suite-v0.2.0.apk")
         );
         assert_eq!(info.apk_size_bytes, Some(12345678));
+    }
+
+    #[test]
+    fn prefers_signed_apk_over_unsigned_apk() {
+        let json = r#"{
+            "tag_name": "v0.3.0",
+            "html_url": "https://github.com/PIAP-LAB/PIAP-mobile-callibration/releases/tag/v0.3.0",
+            "assets": [
+                {
+                    "name": "app-release-unsigned.apk",
+                    "browser_download_url": "https://example.com/unsigned.apk",
+                    "size": 1000
+                },
+                {
+                    "name": "piap-calibration-mobile-suite-v0.3.0-signed.apk",
+                    "browser_download_url": "https://example.com/signed.apk",
+                    "size": 2000
+                }
+            ]
+        }"#;
+
+        let info = parse_github_release(json).unwrap();
+        assert_eq!(
+            info.apk_name.as_deref(),
+            Some("piap-calibration-mobile-suite-v0.3.0-signed.apk")
+        );
+        assert_eq!(
+            info.apk_download_url.as_deref(),
+            Some("https://example.com/signed.apk")
+        );
     }
 }

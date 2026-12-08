@@ -77,6 +77,25 @@ A pure-Rust mobile application built with **Dioxus 0.6** for generating Temperat
   dx build --platform android --release
   ```
 
-## GitHub Releases Auto-Update
+## GitHub Releases Auto-Update & Android APK Signing
 
-Tagging a release (e.g., `v0.1.1`) and pushing the tag triggers `.github/workflows/release-android.yml`, which builds the Android `.apk` and attaches both the `.apk` and `.sha256` checksum to the GitHub Release. Running instances of the app detect the newer release tag via the GitHub Releases API and offer an in-app download.
+Every push to `main` (touching `src/`, `assets/`, `Cargo.toml`, `Cargo.lock`, `Dioxus.toml`, or `.github/workflows/release-android.yml`) or any `v*` tag automatically triggers `.github/workflows/release-android.yml`:
+
+1. Computes a monotonic semantic version (`v<major>.<minor>.<run_number>` on `main`, or the pushed `v*` tag) and patches `Cargo.toml` for the build so the app's internal `APP_VERSION` matches the GitHub Release tag.
+2. Builds the Android release APK via `dx build --platform android --release --no-default-features --features mobile --arch arm64 --device true`.
+3. Aligns (`zipalign`) and signs (`apksigner` v1/v2/v3) the APK, generates a `.sha256` checksum, and publishes both to **GitHub Releases** as the latest release.
+4. On launch (silently) and via **Check Update**, running installations query `https://api.github.com/repos/PIAP-LAB/PIAP-mobile-callibration/releases/latest`, compare semantic versions, and offer a one-tap **Install APK** update banner when a newer signed APK is published.
+
+### Persistent Release Keystore Setup (Recommended)
+
+Without signing secrets configured, CI signs APKs with an ephemeral dev keystore (Android will require uninstalling before upgrading between different signing keys). To sign all releases with your persistent PIAP release key:
+
+1. Generate a release keystore and Base64 export locally:
+   ```powershell
+   .\scripts\generate-android-keystore.ps1
+   ```
+2. Add the 4 secrets under **Settings → Secrets and variables → Actions** in `PIAP-LAB/PIAP-mobile-callibration`:
+   - `ANDROID_KEYSTORE_BASE64`: contents of `piap-release.jks.base64.txt`
+   - `ANDROID_KEYSTORE_PASSWORD`: keystore password
+   - `ANDROID_KEY_ALIAS`: `piap-release`
+   - `ANDROID_KEY_PASSWORD`: key password

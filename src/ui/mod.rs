@@ -43,13 +43,13 @@ pub fn App() -> Element {
     let update_status = use_signal(|| UpdateStatus::Idle);
     let mut update_checked = use_signal(|| false);
 
-    // Automatically check GitHub Releases once on launch.
+    // Automatically check GitHub Releases once on launch (quietly ignore offline errors).
     use_effect(move || {
         if *update_checked.peek() {
             return;
         }
         update_checked.set(true);
-        trigger_update_check(update_status);
+        trigger_update_check(update_status, true);
     });
 
     let current_screen = screen.read().clone();
@@ -116,13 +116,27 @@ pub fn App() -> Element {
 }
 
 /// Triggers an asynchronous GitHub Releases check and updates `update_status`.
-pub fn trigger_update_check(mut update_status: Signal<UpdateStatus>) {
-    update_status.set(UpdateStatus::Checking);
+pub fn trigger_update_check(mut update_status: Signal<UpdateStatus>, silent_errors: bool) {
+    if !silent_errors {
+        update_status.set(UpdateStatus::Checking);
+    }
     spawn(async move {
         match updater::check_for_updates().await {
             Ok(Some(release)) => update_status.set(UpdateStatus::UpdateAvailable(release)),
-            Ok(None) => update_status.set(UpdateStatus::UpToDate),
-            Err(err) => update_status.set(UpdateStatus::Error(err)),
+            Ok(None) => {
+                if silent_errors {
+                    update_status.set(UpdateStatus::Idle);
+                } else {
+                    update_status.set(UpdateStatus::UpToDate);
+                }
+            }
+            Err(err) => {
+                if silent_errors {
+                    update_status.set(UpdateStatus::Idle);
+                } else {
+                    update_status.set(UpdateStatus::Error(err));
+                }
+            }
         }
     });
 }
@@ -143,7 +157,7 @@ fn UpdateBanner(mut update_status: Signal<UpdateStatus>) -> Element {
     match status {
         UpdateStatus::UpdateAvailable(release) => {
             let release_for_dl = release.clone();
-            let has_apk = release.apk_download_url.is_some();
+            let apk_url = release.apk_download_url.clone();
             let size_label = release
                 .apk_size_bytes
                 .map(|b| format!("{:.1} MB", b as f64 / (1024.0 * 1024.0)))
@@ -160,18 +174,24 @@ fn UpdateBanner(mut update_status: Signal<UpdateStatus>) -> Element {
                         }
                     }
                     div { class: "update-banner-actions",
-                        if has_apk {
-                            button {
+                        if let Some(url) = apk_url {
+                            a {
                                 class: "btn btn-sm btn-primary",
+                                href: "{url}",
+                                target: "_blank",
+                                "Install APK ({size_label})"
+                            }
+                            button {
+                                class: "btn btn-sm btn-ghost",
                                 onclick: move |_| trigger_apk_download(update_status, release_for_dl.clone()),
-                                "Download {size_label}"
+                                "Save Local"
                             }
                         }
                         a {
                             class: "btn btn-sm btn-ghost",
                             href: "{release.html_url}",
                             target: "_blank",
-                            "GitHub"
+                            "Release Notes"
                         }
                         button {
                             class: "btn btn-sm btn-ghost",
