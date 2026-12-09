@@ -2,7 +2,8 @@ use dioxus::prelude::*;
 
 use piap_calibration_mobile_suite::bezier::BezierCurve;
 use piap_calibration_mobile_suite::models::{
-    sort_humidity_curves, CorrectionPoint, Device, DeviceKind, DeviceStore, HumidityTempCurve,
+    detect_decimal_places, detect_humidity_decimal_places, sort_humidity_curves, CorrectionPoint,
+    Device, DeviceKind, DeviceStore, HumidityTempCurve,
 };
 use piap_calibration_mobile_suite::storage;
 
@@ -71,6 +72,7 @@ pub fn DeviceEditorView(
     let mut new_x_input = use_signal(String::new);
     let mut new_y_input = use_signal(String::new);
     let mut test_x_input = use_signal(String::new);
+    let mut decimal_places = use_signal(|| existing.as_ref().and_then(|d| d.decimal_places));
     let mut error_msg = use_signal(|| Option::<String>::None);
 
     let current_kind = *kind.read();
@@ -98,6 +100,14 @@ pub fn DeviceEditorView(
             .map(|c| c.corrections.clone())
             .unwrap_or_default(),
     };
+    let auto_dec = match current_kind {
+        DeviceKind::Temperature => {
+            detect_decimal_places(&temp_points.read(), DeviceKind::Temperature)
+        }
+        DeviceKind::Humidity => detect_humidity_decimal_places(&curves_snapshot),
+    };
+    let selected_override = *decimal_places.read();
+    let display_dec = selected_override.map_or(auto_dec, |d| (d as usize).min(5));
     let curve = BezierCurve::from_points(&current_points);
 
     let test_eval = parse_num(&test_x_input.read()).map(|x| (x, curve.evaluate(x)));
@@ -188,6 +198,31 @@ pub fn DeviceEditorView(
                     oninput: move |evt| {
                         full_name.set(evt.value());
                         error_msg.set(None);
+                    }
+                }
+
+                label { class: "field-label", "Decimal Places" }
+                div { class: "temp-chips",
+                    button {
+                        class: if selected_override.is_none() {
+                            "temp-chip temp-chip-active"
+                        } else {
+                            "temp-chip"
+                        },
+                        onclick: move |_| decimal_places.set(None),
+                        "Auto ({auto_dec})"
+                    }
+                    for dec in 0u8..=4u8 {
+                        button {
+                            key: "dec-{dec}",
+                            class: if selected_override == Some(dec) {
+                                "temp-chip temp-chip-active"
+                            } else {
+                                "temp-chip"
+                            },
+                            onclick: move |_| decimal_places.set(Some(dec)),
+                            "{dec}"
+                        }
                     }
                 }
             }
@@ -373,9 +408,9 @@ pub fn DeviceEditorView(
                         }
                         for (idx, pt) in current_points.iter().enumerate() {
                             div { class: "points-row", key: "pt-{safe_idx}-{idx}-{pt.x}",
-                                span { class: "mono", "{format_clean(pt.x, 3)}" }
-                                span { class: "mono", "{format_signed(pt.y, 4)}" }
-                                span { class: "mono", "{format_clean(pt.x + pt.y, 3)}" }
+                                span { class: "mono", "{format_clean(pt.x, display_dec)}" }
+                                span { class: "mono", "{format_signed(pt.y, display_dec)}" }
+                                span { class: "mono", "{format_clean(pt.x + pt.y, display_dec)}" }
                                 button {
                                     class: "btn btn-xs btn-danger",
                                     onclick: move |_| {
@@ -412,6 +447,7 @@ pub fn DeviceEditorView(
                     curve: curve.clone(),
                     kind: current_kind,
                     query_point: test_eval.map(|(x, eval)| (x, eval.correction)),
+                    decimals: display_dec,
                 }
 
                 div { class: "test-probe-row",
@@ -425,8 +461,8 @@ pub fn DeviceEditorView(
                     }
                     if let Some((x, eval)) = test_eval {
                         div { class: "test-probe-result",
-                            span { class: "mono", "{delta_label}: {format_signed(eval.correction, 4)}" }
-                            span { class: "mono", " → {format_clean(x + eval.correction, 3)} {unit}" }
+                            span { class: "mono", "{delta_label}: {format_signed(eval.correction, display_dec)}" }
+                            span { class: "mono", " → {format_clean(x + eval.correction, display_dec)} {unit}" }
                             if eval.extrapolated {
                                 span { class: "warn-pill", "clamped" }
                             }
@@ -452,7 +488,7 @@ pub fn DeviceEditorView(
                             return;
                         }
 
-                        let device = match selected_kind {
+                        let mut device = match selected_kind {
                             DeviceKind::Temperature => {
                                 let pts = temp_points.read().clone();
                                 if pts.len() < 2 {
@@ -501,6 +537,7 @@ pub fn DeviceEditorView(
                                 }
                             }
                         };
+                        device.decimal_places = *decimal_places.read();
 
                         store.write().upsert(device);
                         let snapshot = store.read().clone();

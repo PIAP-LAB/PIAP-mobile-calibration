@@ -20,6 +20,7 @@ pub fn BezierChart(
     curve: BezierCurve,
     kind: DeviceKind,
     #[props(default)] query_point: Option<(f64, f64)>,
+    #[props(default = 2)] decimals: usize,
 ) -> Element {
     let accent = match kind {
         DeviceKind::Temperature => "#b45309",
@@ -202,7 +203,7 @@ pub fn BezierChart(
                     fill: "#475569",
                     font_size: "10",
                     text_anchor: "end",
-                    "{format_clean(y_hi, 2)}"
+                    "{format_clean(y_hi, decimals)}"
                 }
                 text {
                     x: "{PAD_LEFT - 5.0}",
@@ -210,7 +211,7 @@ pub fn BezierChart(
                     fill: "#475569",
                     font_size: "10",
                     text_anchor: "end",
-                    "{format_clean(y_lo, 2)}"
+                    "{format_clean(y_lo, decimals)}"
                 }
 
                 // X-axis labels
@@ -220,7 +221,7 @@ pub fn BezierChart(
                     fill: "#475569",
                     font_size: "10",
                     text_anchor: "start",
-                    "{format_clean(min_x, 1)}{unit}"
+                    "{format_clean(min_x, decimals.min(2))}{unit}"
                 }
                 text {
                     x: "{PAD_LEFT + plot_w}",
@@ -228,7 +229,7 @@ pub fn BezierChart(
                     fill: "#475569",
                     font_size: "10",
                     text_anchor: "end",
-                    "{format_clean(max_x, 1)}{unit}"
+                    "{format_clean(max_x, decimals.min(2))}{unit}"
                 }
             }
         }

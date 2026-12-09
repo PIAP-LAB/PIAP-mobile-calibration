@@ -95,6 +95,8 @@ pub struct Device {
     pub humidity_curves: Vec<HumidityTempCurve>,
     #[serde(default)]
     pub metadata: StandardMetadata,
+    #[serde(default)]
+    pub decimal_places: Option<u8>,
 }
 
 impl Device {
@@ -114,6 +116,7 @@ impl Device {
             corrections,
             humidity_curves: Vec::new(),
             metadata: StandardMetadata::default(),
+            decimal_places: None,
         }
     }
 
@@ -132,6 +135,27 @@ impl Device {
             corrections: Vec::new(),
             humidity_curves,
             metadata: StandardMetadata::default(),
+            decimal_places: None,
+        }
+    }
+
+    /// Returns the effective decimal places for displaying this device's readings and corrections.
+    #[must_use]
+    pub fn display_decimals(&self) -> usize {
+        if let Some(d) = self.decimal_places {
+            return (d as usize).min(5);
+        }
+        match self.kind {
+            DeviceKind::Temperature => {
+                detect_decimal_places(&self.corrections, DeviceKind::Temperature)
+            }
+            DeviceKind::Humidity => {
+                if !self.humidity_curves.is_empty() {
+                    detect_humidity_decimal_places(&self.humidity_curves)
+                } else {
+                    detect_decimal_places(&self.corrections, DeviceKind::Humidity)
+                }
+            }
         }
     }
 
@@ -250,6 +274,59 @@ pub fn nearest_humidity_slice(
     }
 
     Some((best, best.temperature_c - target_temp_c))
+}
+
+/// Counts the minimum decimal places needed to represent `v` cleanly (up to 5).
+#[must_use]
+pub fn value_decimal_places(v: f64) -> usize {
+    if !v.is_finite() {
+        return 0;
+    }
+    for p in 0..=5usize {
+        let factor = 10f64.powi(p as i32);
+        if (v - (v * factor).round() / factor).abs() < 1e-6 {
+            return p;
+        }
+    }
+    5
+}
+
+/// Auto-detects metrological decimal precision from flat calibration correction points.
+#[must_use]
+pub fn detect_decimal_places(points: &[CorrectionPoint], kind: DeviceKind) -> usize {
+    if points.is_empty() {
+        return match kind {
+            DeviceKind::Temperature => 2,
+            DeviceKind::Humidity => 1,
+        };
+    }
+    let mut max_dec = 0usize;
+    for pt in points {
+        max_dec = max_dec
+            .max(value_decimal_places(pt.x))
+            .max(value_decimal_places(pt.y));
+    }
+    max_dec.clamp(1, 5)
+}
+
+/// Auto-detects metrological decimal precision across all temperature-coupled humidity slices.
+#[must_use]
+pub fn detect_humidity_decimal_places(curves: &[HumidityTempCurve]) -> usize {
+    let mut has_points = false;
+    let mut max_dec = 0usize;
+    for slice in curves {
+        for pt in &slice.corrections {
+            has_points = true;
+            max_dec = max_dec
+                .max(value_decimal_places(pt.x))
+                .max(value_decimal_places(pt.y));
+        }
+    }
+    if !has_points {
+        1
+    } else {
+        max_dec.clamp(1, 5)
+    }
 }
 
 /// Sorts humidity temperature slices ascending by `temperature_c` and each slice's points by `x`.
@@ -385,5 +462,58 @@ mod tests {
         assert!((curves[0].temperature_c - 25.0).abs() < 1e-12);
         assert_eq!(curves[0].corrections.len(), 2);
         assert_eq!(dev.summary_meta(), "1 temp curve (25°C) · 2 pts");
+    }
+
+    #[test]
+    fn detects_decimal_places_from_calibration_points() {
+        let rh_one_dec = Device::new_humidity(
+            "H-1D",
+            "One Decimal RH",
+            vec![HumidityTempCurve {
+                temperature_c: 25.0,
+                corrections: vec![
+                    CorrectionPoint { x: 26.4, y: 3.8 },
+                    CorrectionPoint { x: 45.3, y: 5.2 },
+                ],
+            }],
+        );
+        assert_eq!(rh_one_dec.display_decimals(), 1);
+
+        let t_two_dec = Device::new(
+            "T-2D",
+            "Two Decimal Temp",
+            DeviceKind::Temperature,
+            vec![
+                CorrectionPoint { x: 20.0, y: -0.05 },
+                CorrectionPoint { x: 40.0, y: 0.12 },
+            ],
+        );
+        assert_eq!(t_two_dec.display_decimals(), 2);
+
+        let t_three_dec = Device::new(
+            "T-3D",
+            "Three Decimal Temp",
+            DeviceKind::Temperature,
+            vec![
+                CorrectionPoint {
+                    x: 25.001,
+                    y: 0.004,
+                },
+                CorrectionPoint {
+                    x: 50.000,
+                    y: -0.002,
+                },
+            ],
+        );
+        assert_eq!(t_three_dec.display_decimals(), 3);
+
+        let empty_t = Device::new("T-0", "Empty Temp", DeviceKind::Temperature, Vec::new());
+        let empty_h = Device::new("H-0", "Empty RH", DeviceKind::Humidity, Vec::new());
+        assert_eq!(empty_t.display_decimals(), 2);
+        assert_eq!(empty_h.display_decimals(), 1);
+
+        let mut overridden = rh_one_dec;
+        overridden.decimal_places = Some(3);
+        assert_eq!(overridden.display_decimals(), 3);
     }
 }

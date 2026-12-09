@@ -49,6 +49,7 @@ pub fn TemperatureErrorTableView(
         };
     };
 
+    let t_dec = device.display_decimals();
     let query_val = parse_num(&measured_input.read());
     let query_eval = query_val.map(|x| (x, curve.evaluate(x)));
 
@@ -102,16 +103,16 @@ pub fn TemperatureErrorTableView(
                     div { class: "result-grid",
                         div { class: "result-tile result-tile-temp",
                             span { class: "result-label", "Correction (ΔT)" }
-                            strong { class: "result-value mono temp-accent", "{format_signed(eval.correction, 4)} °C" }
+                            strong { class: "result-value mono temp-accent", "{format_signed(eval.correction, t_dec)} °C" }
                         }
                         div { class: "result-tile result-tile-temp",
                             span { class: "result-label", "Corrected Temp" }
-                            strong { class: "result-value mono", "{format_clean(x + eval.correction, 3)} °C" }
+                            strong { class: "result-value mono", "{format_clean(x + eval.correction, t_dec)} °C" }
                         }
                     }
                     if eval.extrapolated {
                         div { class: "warn-banner",
-                            "Outside calibrated range ({format_clean(def_from, 1)} to {format_clean(def_to, 1)} °C) — endpoint clamped."
+                            "Outside calibrated range ({format_clean(def_from, t_dec)} to {format_clean(def_to, t_dec)} °C) — endpoint clamped."
                         }
                     }
                 }
@@ -135,6 +136,7 @@ pub fn TemperatureErrorTableView(
                         curve: curve.clone(),
                         kind: DeviceKind::Temperature,
                         query_point: query_eval.map(|(x, eval)| (x, eval.correction)),
+                        decimals: t_dec,
                     }
                 }
             }
@@ -216,15 +218,24 @@ pub fn HumidityErrorTableView(
         .and_then(|i| rh_curves.get(i))
         .unwrap_or(&empty_curve);
 
+    let t_dec = temp_dev.display_decimals();
+    let rh_dec = rh_dev.display_decimals();
+
     let eval_rh = q_rh.map(|x| (x, matched_rh_curve.evaluate(x)));
 
     let match_reason = matched_slice.map(|(_, delta_temp_c)| {
         if delta_temp_c.abs() < 1e-6 {
             "exact hit".to_string()
         } else if delta_temp_c > 0.0 {
-            format!("rounded up {} °C", format_signed(delta_temp_c, 2))
+            format!(
+                "rounded up {} °C",
+                format_signed(delta_temp_c, t_dec.min(2))
+            )
         } else {
-            format!("rounded down {} °C", format_signed(delta_temp_c, 2))
+            format!(
+                "rounded down {} °C",
+                format_signed(delta_temp_c, t_dec.min(2))
+            )
         }
     });
 
@@ -289,7 +300,7 @@ pub fn HumidityErrorTableView(
                     div { class: "match-banner",
                         div { class: "match-banner-top",
                             span { "True Temp " }
-                            strong { class: "mono", "{format_clean(target_temp_c, 2)} °C" }
+                            strong { class: "mono", "{format_clean(target_temp_c, t_dec)} °C" }
                             span { " → " }
                             strong { class: "humidity-accent", "{format_clean(matched_temp_c, 1)} °C curve" }
                             span { class: "match-detail", " ({reason})" }
@@ -322,8 +333,8 @@ pub fn HumidityErrorTableView(
                     if let Some((tx, te)) = eval_t {
                         div { class: "result-tile result-tile-temp",
                             span { class: "result-label", "Temp ({temp_dev.code})" }
-                            strong { class: "result-value mono temp-accent", "ΔT {format_signed(te.correction, 4)} °C" }
-                            span { class: "result-sub mono", "True: {format_clean(tx + te.correction, 3)} °C" }
+                            strong { class: "result-value mono temp-accent", "ΔT {format_signed(te.correction, t_dec)} °C" }
+                            span { class: "result-sub mono", "True: {format_clean(tx + te.correction, t_dec)} °C" }
                             if te.extrapolated {
                                 span { class: "warn-pill", "clamped" }
                             }
@@ -332,8 +343,8 @@ pub fn HumidityErrorTableView(
                     if let Some((rx, re)) = eval_rh {
                         div { class: "result-tile result-tile-humidity",
                             span { class: "result-label", "RH ({rh_dev.code} @ {format_clean(matched_temp_c, 1)}°C)" }
-                            strong { class: "result-value mono humidity-accent", "ΔRH {format_signed(re.correction, 4)} %RH" }
-                            span { class: "result-sub mono", "True: {format_clean(rx + re.correction, 3)} %RH" }
+                            strong { class: "result-value mono humidity-accent", "ΔRH {format_signed(re.correction, rh_dec)} %RH" }
+                            span { class: "result-sub mono", "True: {format_clean(rx + re.correction, rh_dec)} %RH" }
                             if re.extrapolated {
                                 span { class: "warn-pill", "clamped" }
                             }
@@ -363,6 +374,7 @@ pub fn HumidityErrorTableView(
                                 curve: t_curve.clone(),
                                 kind: DeviceKind::Temperature,
                                 query_point: eval_t.map(|(x, e)| (x, e.correction)),
+                                decimals: t_dec,
                             }
                         }
                         div {
@@ -373,6 +385,7 @@ pub fn HumidityErrorTableView(
                                 curve: matched_rh_curve.clone(),
                                 kind: DeviceKind::Humidity,
                                 query_point: eval_rh.map(|(x, e)| (x, e.correction)),
+                                decimals: rh_dec,
                             }
                         }
                     }
