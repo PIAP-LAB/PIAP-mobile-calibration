@@ -1,11 +1,24 @@
+use base64::Engine as _;
 use dioxus::prelude::*;
 
 use piap_calibration_mobile_suite::config::APP_VERSION;
+use piap_calibration_mobile_suite::db::{self, ImportMode};
 use piap_calibration_mobile_suite::models::{DeviceKind, DeviceStore};
 use piap_calibration_mobile_suite::storage;
 use piap_calibration_mobile_suite::updater::UpdateStatus;
 
 use super::{trigger_update_check, Screen, PIAP_LOGO};
+
+#[derive(Clone, PartialEq)]
+enum DbFeedback {
+    Ok(String),
+    Err(String),
+    Exported {
+        path: String,
+        size_kb: f64,
+        data_uri: String,
+    },
+}
 
 /// Main menu: asks whether the user wants a Temperature or Humidity error table and manages devices.
 #[component]
@@ -14,6 +27,10 @@ pub fn HomeView(
     mut screen: Signal<Screen>,
     update_status: Signal<UpdateStatus>,
 ) -> Element {
+    let mut import_mode = use_signal(|| ImportMode::Merge);
+    let mut db_feedback = use_signal(|| Option::<DbFeedback>::None);
+
+    let current_import_mode = *import_mode.read();
     let devices = store.read().devices.clone();
     let (mut temp_count, mut humidity_count) = (0usize, 0usize);
     for d in &devices {
@@ -86,6 +103,140 @@ pub fn HomeView(
                         div { class: "mode-card-desc",
                             "Split view: Top Temperature device + Bottom Humidity device."
                         }
+                    }
+                }
+            }
+
+            section { class: "card db-card",
+                div { class: "section-header-compact",
+                    h3 { class: "card-title", "Calibration Database (SQLite)" }
+                    span { class: "version-pill", "wzorce.db" }
+                }
+                p { class: "mini-hint",
+                    "Compatible with PIAP core (wzorce.db). Import reference standards or export your current database."
+                }
+                div { class: "db-controls",
+                    div { class: "segmented-control db-mode-toggle",
+                        button {
+                            class: if current_import_mode == ImportMode::Merge {
+                                "seg-btn seg-active-humidity"
+                            } else {
+                                "seg-btn"
+                            },
+                            onclick: move |_| import_mode.set(ImportMode::Merge),
+                            "Merge"
+                        }
+                        button {
+                            class: if current_import_mode == ImportMode::Replace {
+                                "seg-btn seg-active-humidity"
+                            } else {
+                                "seg-btn"
+                            },
+                            onclick: move |_| import_mode.set(ImportMode::Replace),
+                            "Replace"
+                        }
+                    }
+                    label { class: "btn btn-sm btn-primary file-picker-btn",
+                        "Import .db"
+                        input {
+                            class: "file-input-hidden",
+                            r#type: "file",
+                            accept: ".db,.sqlite,.sqlite3,*/*",
+                            onchange: move |evt| async move {
+                                let mode = *import_mode.read();
+                                let Some(engine) = evt.files() else {
+                                    return;
+                                };
+                                let Some(file_name) = engine.files().into_iter().next() else {
+                                    return;
+                                };
+                                let Some(bytes) = engine.read_file(&file_name).await else {
+                                    db_feedback.set(Some(DbFeedback::Err(format!(
+                                        "Could not read selected file '{file_name}'."
+                                    ))));
+                                    return;
+                                };
+                                match db::load_from_sqlite_bytes(&bytes) {
+                                    Ok((imported, mut report)) => {
+                                        if report.standards_read == 0
+                                            && report.uncertainty_budgets_found > 0
+                                        {
+                                            db_feedback.set(Some(DbFeedback::Err(format!(
+                                                "This file contains {} uncertainty budget(s) (niepewnosc.db) and no reference standards. Please select wzorce.db instead.",
+                                                report.uncertainty_budgets_found
+                                            ))));
+                                            return;
+                                        }
+                                        let mut next_store = store.read().clone();
+                                        db::apply_import(
+                                            &mut next_store,
+                                            imported,
+                                            mode,
+                                            &mut report,
+                                        );
+                                        if let Err(err) = storage::save_store(&next_store) {
+                                            db_feedback.set(Some(DbFeedback::Err(err)));
+                                            return;
+                                        }
+                                        store.set(next_store);
+                                        db_feedback.set(Some(DbFeedback::Ok(format!(
+                                            "Imported {} standard(s): {} added, {} updated ({} points).",
+                                            report.standards_read,
+                                            report.devices_added,
+                                            report.devices_updated,
+                                            report.corrections_imported
+                                        ))));
+                                    }
+                                    Err(err) => {
+                                        db_feedback.set(Some(DbFeedback::Err(err)));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    button {
+                        class: "btn btn-sm btn-ghost",
+                        onclick: move |_| {
+                            let snapshot = store.read().clone();
+                            match db::export_to_sqlite_bytes(&snapshot) {
+                                Ok((bytes, path)) => {
+                                    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                                    db_feedback.set(Some(DbFeedback::Exported {
+                                        path: path.display().to_string(),
+                                        size_kb: bytes.len() as f64 / 1024.0,
+                                        data_uri: format!("data:application/x-sqlite3;base64,{b64}"),
+                                    }));
+                                }
+                                Err(err) => {
+                                    db_feedback.set(Some(DbFeedback::Err(err)));
+                                }
+                            }
+                        },
+                        "Export .db"
+                    }
+                }
+                if let Some(feedback) = db_feedback.read().as_ref() {
+                    match feedback {
+                        DbFeedback::Ok(msg) => rsx! {
+                            div { class: "db-banner-ok", "{msg}" }
+                        },
+                        DbFeedback::Err(msg) => rsx! {
+                            div { class: "alert-error", "{msg}" }
+                        },
+                        DbFeedback::Exported { path, size_kb, data_uri } => rsx! {
+                            div { class: "db-banner-ok",
+                                div { class: "section-header-compact",
+                                    span { "Exported wzorce.db ({size_kb:.1} KB)" }
+                                    a {
+                                        class: "btn btn-xs btn-primary",
+                                        href: "{data_uri}",
+                                        download: "wzorce.db",
+                                        "Download wzorce.db"
+                                    }
+                                }
+                                div { class: "mono-small muted", "Saved to: {path}" }
+                            }
+                        },
                     }
                 }
             }

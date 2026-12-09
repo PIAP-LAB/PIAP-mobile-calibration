@@ -70,6 +70,18 @@ pub struct HumidityMatch {
     pub delta_temp_c: f64,
 }
 
+/// Optional metadata preserved from `PIAP core` `reference_standard` rows.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct StandardMetadata {
+    pub serial_number: Option<String>,
+    pub inventory_number: Option<String>,
+    pub device_type: Option<String>,
+    pub certificate_number: Option<String>,
+    pub certificate_date: Option<String>,
+    pub probe_info: Option<String>,
+    pub notes: Option<String>,
+}
+
 /// Calibrated reference device with a shortened code, full name, and correction curves.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Device {
@@ -81,6 +93,8 @@ pub struct Device {
     pub corrections: Vec<CorrectionPoint>,
     #[serde(default)]
     pub humidity_curves: Vec<HumidityTempCurve>,
+    #[serde(default)]
+    pub metadata: StandardMetadata,
 }
 
 impl Device {
@@ -99,6 +113,7 @@ impl Device {
             kind,
             corrections,
             humidity_curves: Vec::new(),
+            metadata: StandardMetadata::default(),
         }
     }
 
@@ -116,6 +131,7 @@ impl Device {
             kind: DeviceKind::Humidity,
             corrections: Vec::new(),
             humidity_curves,
+            metadata: StandardMetadata::default(),
         }
     }
 

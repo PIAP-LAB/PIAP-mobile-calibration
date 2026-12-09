@@ -990,3 +990,53 @@ body {
     font-weight: 600;
     font-size: 12px;
 }
+
+/* Calibration SQLite Database Import / Export */
+.db-card {
+    gap: 10px;
+}
+
+.db-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+.db-mode-toggle {
+    flex: 1;
+    min-width: 148px;
+}
+
+.db-mode-toggle .seg-btn {
+    min-height: 30px;
+    font-size: 12.5px;
+}
+
+.file-picker-btn {
+    position: relative;
+    overflow: hidden;
+    cursor: pointer;
+}
+
+.file-input-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    opacity: 0;
+    overflow: hidden;
+    pointer-events: none;
+}
+
+.db-banner-ok {
+    padding: 9px 11px;
+    border-radius: 8px;
+    background: var(--green-bg);
+    border: 1px solid var(--green-border);
+    border-left: 4px solid var(--green);
+    color: var(--green);
+    font-size: 13px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}

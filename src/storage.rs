@@ -13,9 +13,14 @@ pub fn data_dir() -> PathBuf {
     PathBuf::from("piap_calibration_data")
 }
 
-/// Returns the full path to the serialized device store JSON file.
+/// Returns the full path to the legacy serialized device store JSON file.
 pub fn store_file_path() -> PathBuf {
     data_dir().join("devices.json")
+}
+
+/// Returns the full path to the PIAP core-compatible SQLite database file.
+pub fn db_file_path() -> PathBuf {
+    data_dir().join("wzorce.db")
 }
 
 /// Migrates any legacy flat `Humidity` devices into `humidity_curves` at 25 °C.
@@ -36,30 +41,35 @@ pub fn normalize_store(mut store: DeviceStore) -> DeviceStore {
     store
 }
 
-/// Loads saved devices from disk, returning an empty store if none exists yet.
+/// Loads saved devices from `wzorce.db`, migrating legacy `devices.json` if present.
 pub fn load_store() -> DeviceStore {
-    let path = store_file_path();
-    if !path.exists() {
+    let db_path = db_file_path();
+    if db_path.exists() {
+        return crate::db::load_from_sqlite_path(&db_path)
+            .map(|(s, _)| s)
+            .unwrap_or_default();
+    }
+
+    let legacy_path = store_file_path();
+    if !legacy_path.exists() {
         return DeviceStore::default();
     }
 
-    match fs::read_to_string(&path) {
+    let store = match fs::read_to_string(&legacy_path) {
         Ok(raw) => serde_json::from_str(&raw)
             .map(normalize_store)
             .unwrap_or_default(),
         Err(_) => DeviceStore::default(),
+    };
+    if !store.devices.is_empty() {
+        let _ = save_store(&store);
     }
+    store
 }
 
-/// Persists the device store to disk as formatted JSON.
+/// Persists the device store to `wzorce.db` in PIAP core SQLite format.
 pub fn save_store(store: &DeviceStore) -> Result<(), String> {
-    let path = store_file_path();
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("Failed to create data directory: {e}"))?;
-    }
-    let json = serde_json::to_string_pretty(store)
-        .map_err(|e| format!("Failed to serialize device store: {e}"))?;
-    fs::write(&path, json).map_err(|e| format!("Failed to save devices to {}: {e}", path.display()))
+    crate::db::save_to_sqlite_path(&db_file_path(), store)
 }
 
 #[cfg(test)]
