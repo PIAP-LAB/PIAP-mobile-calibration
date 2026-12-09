@@ -317,6 +317,212 @@ def inject_self_updater(app_dir: Path, res_dir: Path, manifest_path: Path) -> No
     )
 
 
+def inject_db_picker(app_dir: Path, manifest_path: Path) -> None:
+    """Register DbPickerActivity and generate Java SAF picker helpers for SQLite import/export."""
+    manifest_text = manifest_path.read_text(encoding="utf-8")
+    if "pl.piap.calibration.DbPickerActivity" not in manifest_text:
+        activity_xml = (
+            "        <activity\n"
+            '            android:name="pl.piap.calibration.DbPickerActivity"\n'
+            '            android:exported="false"\n'
+            '            android:theme="@android:style/Theme.Translucent.NoTitleBar" />\n'
+            "    </application>"
+        )
+        manifest_text = manifest_text.replace("</application>", activity_xml, 1)
+        manifest_path.write_text(manifest_text, encoding="utf-8")
+
+    java_dir = app_dir / "src" / "main" / "java" / "pl" / "piap" / "calibration"
+    java_dir.mkdir(parents=True, exist_ok=True)
+
+    (java_dir / "DbBridge.java").write_text(
+        "package pl.piap.calibration;\n\n"
+        "import android.app.Activity;\n"
+        "import android.content.Context;\n"
+        "import android.content.Intent;\n"
+        "import java.util.concurrent.CountDownLatch;\n"
+        "import java.util.concurrent.TimeUnit;\n"
+        "import java.util.concurrent.atomic.AtomicBoolean;\n\n"
+        "public final class DbBridge {\n"
+        "    static final int MODE_IMPORT = 1;\n"
+        "    static final int MODE_EXPORT = 2;\n"
+        '    static final String EXTRA_MODE = "mode";\n'
+        '    static final String EXTRA_SOURCE_PATH = "source_path";\n\n'
+        "    private static final AtomicBoolean BUSY = new AtomicBoolean(false);\n"
+        "    private static volatile CountDownLatch activeLatch;\n"
+        "    private static volatile String activeResult;\n\n"
+        "    private DbBridge() {}\n\n"
+        "    public static String getFilesDir(Context context) {\n"
+        "        return context.getFilesDir().getAbsolutePath();\n"
+        "    }\n\n"
+        "    public static String pickImportDb(Context context) {\n"
+        "        return launchPicker(context, MODE_IMPORT, null);\n"
+        "    }\n\n"
+        "    public static String exportDb(Context context, String sourcePath) {\n"
+        "        return launchPicker(context, MODE_EXPORT, sourcePath);\n"
+        "    }\n\n"
+        "    private static String launchPicker(Context context, int mode, String sourcePath) {\n"
+        "        if (!BUSY.compareAndSet(false, true)) {\n"
+        '            return "ERR:File picker is already open.";\n'
+        "        }\n"
+        "        CountDownLatch latch = new CountDownLatch(1);\n"
+        "        activeResult = null;\n"
+        "        activeLatch = latch;\n"
+        "        try {\n"
+        "            Intent intent = new Intent(context, DbPickerActivity.class);\n"
+        "            intent.putExtra(EXTRA_MODE, mode);\n"
+        "            if (sourcePath != null) {\n"
+        "                intent.putExtra(EXTRA_SOURCE_PATH, sourcePath);\n"
+        "            }\n"
+        "            if (!(context instanceof Activity)) {\n"
+        "                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);\n"
+        "            }\n"
+        "            context.startActivity(intent);\n"
+        "            if (!latch.await(10, TimeUnit.MINUTES)) {\n"
+        '                return "CANCELLED";\n'
+        "            }\n"
+        '            return activeResult != null ? activeResult : "CANCELLED";\n'
+        "        } catch (Throwable t) {\n"
+        '            return "ERR:" + t.getClass().getSimpleName() + ": " + t.getMessage();\n'
+        "        } finally {\n"
+        "            activeLatch = null;\n"
+        "            BUSY.set(false);\n"
+        "        }\n"
+        "    }\n\n"
+        "    static void completePicker(String value) {\n"
+        "        activeResult = value;\n"
+        "        CountDownLatch latch = activeLatch;\n"
+        "        if (latch != null) {\n"
+        "            latch.countDown();\n"
+        "        }\n"
+        "    }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    (java_dir / "DbPickerActivity.java").write_text(
+        "package pl.piap.calibration;\n\n"
+        "import android.app.Activity;\n"
+        "import android.content.Intent;\n"
+        "import android.net.Uri;\n"
+        "import android.os.Bundle;\n"
+        "import java.io.File;\n"
+        "import java.io.FileInputStream;\n"
+        "import java.io.FileOutputStream;\n"
+        "import java.io.InputStream;\n"
+        "import java.io.OutputStream;\n\n"
+        "public final class DbPickerActivity extends Activity {\n"
+        "    private static final int REQ_IMPORT = 1001;\n"
+        "    private static final int REQ_EXPORT = 1002;\n\n"
+        "    private int mode;\n"
+        "    private String sourcePath;\n"
+        "    private boolean resultDelivered;\n\n"
+        "    @Override\n"
+        "    protected void onCreate(Bundle savedInstanceState) {\n"
+        "        super.onCreate(savedInstanceState);\n"
+        "        Intent intent = getIntent();\n"
+        "        mode = intent.getIntExtra(DbBridge.EXTRA_MODE, DbBridge.MODE_IMPORT);\n"
+        "        sourcePath = intent.getStringExtra(DbBridge.EXTRA_SOURCE_PATH);\n"
+        "        if (savedInstanceState != null) {\n"
+        "            return;\n"
+        "        }\n"
+        "        try {\n"
+        "            if (mode == DbBridge.MODE_EXPORT) {\n"
+        "                Intent createIntent = new Intent(Intent.ACTION_CREATE_DOCUMENT);\n"
+        "                createIntent.addCategory(Intent.CATEGORY_OPENABLE);\n"
+        '                createIntent.setType("application/octet-stream");\n'
+        '                createIntent.putExtra(Intent.EXTRA_TITLE, "wzorce.db");\n'
+        "                startActivityForResult(createIntent, REQ_EXPORT);\n"
+        "            } else {\n"
+        "                Intent openIntent = new Intent(Intent.ACTION_OPEN_DOCUMENT);\n"
+        "                openIntent.addCategory(Intent.CATEGORY_OPENABLE);\n"
+        '                openIntent.setType("*/*");\n'
+        "                startActivityForResult(openIntent, REQ_IMPORT);\n"
+        "            }\n"
+        "        } catch (Throwable t) {\n"
+        '            deliverResult("ERR:" + t.getClass().getSimpleName() + ": " + t.getMessage());\n'
+        "            finish();\n"
+        "        }\n"
+        "    }\n\n"
+        "    @Override\n"
+        "    protected void onActivityResult(int requestCode, int resultCode, Intent data) {\n"
+        "        super.onActivityResult(requestCode, resultCode, data);\n"
+        "        if (resultCode != RESULT_OK || data == null || data.getData() == null) {\n"
+        '            deliverResult("CANCELLED");\n'
+        "            finish();\n"
+        "            return;\n"
+        "        }\n"
+        "        Uri uri = data.getData();\n"
+        "        if (requestCode == REQ_IMPORT) {\n"
+        "            try {\n"
+        '                File cacheDir = new File(getCacheDir(), "imports");\n'
+        "                if (!cacheDir.exists()) {\n"
+        "                    cacheDir.mkdirs();\n"
+        "                }\n"
+        '                File outFile = new File(cacheDir, "picked-" + System.currentTimeMillis() + ".db");\n'
+        "                try (InputStream in = getContentResolver().openInputStream(uri);\n"
+        "                     OutputStream out = new FileOutputStream(outFile)) {\n"
+        "                    if (in == null) {\n"
+        '                        deliverResult("ERR:Could not open selected database stream.");\n'
+        "                        finish();\n"
+        "                        return;\n"
+        "                    }\n"
+        "                    copyStream(in, out);\n"
+        "                }\n"
+        '                deliverResult("OK:" + outFile.getAbsolutePath());\n'
+        "            } catch (Throwable t) {\n"
+        '                deliverResult("ERR:" + t.getClass().getSimpleName() + ": " + t.getMessage());\n'
+        "            }\n"
+        "        } else if (requestCode == REQ_EXPORT) {\n"
+        "            try {\n"
+        "                if (sourcePath == null) {\n"
+        '                    deliverResult("ERR:Missing source database path for export.");\n'
+        "                    finish();\n"
+        "                    return;\n"
+        "                }\n"
+        "                try (InputStream in = new FileInputStream(new File(sourcePath));\n"
+        "                     OutputStream out = getContentResolver().openOutputStream(uri)) {\n"
+        "                    if (out == null) {\n"
+        '                        deliverResult("ERR:Could not open destination file for export.");\n'
+        "                        finish();\n"
+        "                        return;\n"
+        "                    }\n"
+        "                    copyStream(in, out);\n"
+        "                }\n"
+        '                deliverResult("OK");\n'
+        "            } catch (Throwable t) {\n"
+        '                deliverResult("ERR:" + t.getClass().getSimpleName() + ": " + t.getMessage());\n'
+        "            }\n"
+        "        } else {\n"
+        '            deliverResult("CANCELLED");\n'
+        "        }\n"
+        "        finish();\n"
+        "    }\n\n"
+        "    @Override\n"
+        "    protected void onDestroy() {\n"
+        "        super.onDestroy();\n"
+        "        if (!resultDelivered && isFinishing()) {\n"
+        '            deliverResult("CANCELLED");\n'
+        "        }\n"
+        "    }\n\n"
+        "    private void deliverResult(String value) {\n"
+        "        if (!resultDelivered) {\n"
+        "            resultDelivered = true;\n"
+        "            DbBridge.completePicker(value);\n"
+        "        }\n"
+        "    }\n\n"
+        "    private static void copyStream(InputStream in, OutputStream out) throws Exception {\n"
+        "        byte[] buf = new byte[8192];\n"
+        "        int n;\n"
+        "        while ((n = in.read(buf)) != -1) {\n"
+        "            out.write(buf, 0, n);\n"
+        "        }\n"
+        "        out.flush();\n"
+        "    }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Inject PIAP Android launcher icons and version info.")
     parser.add_argument("--icon", type=Path, default=Path("assets/piap-icon.png"))
@@ -336,8 +542,9 @@ def main() -> None:
     patch_app_name(res_dir, manifest_path, args.app_name)
     patch_gradle_version(app_dir, args.version_code, args.version_name)
     inject_self_updater(app_dir, res_dir, manifest_path)
+    inject_db_picker(app_dir, manifest_path)
     print(
-        f"Injected PIAP 'P' launcher icon, self-updater, app_name='{args.app_name}', "
+        f"Injected PIAP 'P' launcher icon, self-updater, DB picker, app_name='{args.app_name}', "
         f"and version {args.version_name} ({args.version_code}) into {app_dir}"
     )
 

@@ -1,7 +1,11 @@
 use std::collections::HashMap;
 use std::fs::{self, File};
+use std::future::Future;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Waker};
 
 use rusqlite::{params, Connection, OpenFlags};
 use uuid::Uuid;
@@ -526,6 +530,229 @@ pub fn export_to_sqlite_bytes(store: &DeviceStore) -> Result<(Vec<u8>, PathBuf),
     Ok((bytes, export_path))
 }
 
+/// Result of launching a native file picker dialog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PickerResult<T> {
+    Selected(T),
+    Cancelled,
+}
+
+/// Returns Android's private app `filesDir` when running on Android, otherwise `None`.
+#[must_use]
+pub fn android_files_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "android")]
+    {
+        static ANDROID_FILES_DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+        ANDROID_FILES_DIR
+            .get_or_init(|| android_jni::files_dir().ok())
+            .clone()
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        None
+    }
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn run_blocking<T, F>(f: F) -> impl Future<Output = T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    struct BlockingFuture<T> {
+        state: Arc<Mutex<BlockingState<T>>>,
+    }
+    struct BlockingState<T> {
+        result: Option<T>,
+        waker: Option<Waker>,
+    }
+    impl<T> Future for BlockingFuture<T> {
+        type Output = T;
+
+        fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+            let mut guard = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(val) = guard.result.take() {
+                Poll::Ready(val)
+            } else {
+                guard.waker = Some(cx.waker().clone());
+                Poll::Pending
+            }
+        }
+    }
+
+    let state = Arc::new(Mutex::new(BlockingState {
+        result: None,
+        waker: None,
+    }));
+    let worker_state = Arc::clone(&state);
+    std::thread::spawn(move || {
+        let val = f();
+        let waker = {
+            let mut guard = worker_state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.result = Some(val);
+            guard.waker.take()
+        };
+        if let Some(w) = waker {
+            w.wake();
+        }
+    });
+    BlockingFuture { state }
+}
+
+/// Opens the native Android SAF document picker to import a `.db` file without blocking the UI thread.
+pub async fn pick_android_import_db_async() -> Result<PickerResult<PathBuf>, String> {
+    #[cfg(target_os = "android")]
+    {
+        run_blocking(android_jni::pick_import_db).await
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        Err("Native Android file picker is only available on Android.".to_string())
+    }
+}
+
+/// Opens the native Android SAF document creator to save an exported `wzorce.db` copy.
+pub async fn export_android_db_async(source_path: PathBuf) -> Result<PickerResult<()>, String> {
+    #[cfg(target_os = "android")]
+    {
+        run_blocking(move || android_jni::export_db(&source_path)).await
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = source_path;
+        Ok(PickerResult::Cancelled)
+    }
+}
+
+#[cfg(target_os = "android")]
+mod android_jni {
+    use std::path::{Path, PathBuf};
+
+    use jni::objects::{JClass, JObject, JString, JValue};
+    use jni::{JNIEnv, JavaVM};
+
+    use super::PickerResult;
+
+    fn load_bridge_class<'a>(
+        env: &mut JNIEnv<'a>,
+        activity: &JObject<'_>,
+    ) -> Result<JClass<'a>, String> {
+        let class_loader = env
+            .call_method(activity, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])
+            .and_then(|v| v.l())
+            .map_err(|e| format!("Failed to get Android ClassLoader: {e}"))?;
+        let class_name = env
+            .new_string("pl.piap.calibration.DbBridge")
+            .map_err(|e| format!("Failed to allocate DbBridge class name: {e}"))?;
+        let cls_obj = env
+            .call_method(
+                &class_loader,
+                "loadClass",
+                "(Ljava/lang/String;)Ljava/lang/Class;",
+                &[JValue::Object(&class_name)],
+            )
+            .and_then(|v| v.l())
+            .map_err(|e| format!("Failed to load DbBridge class: {e}"))?;
+        Ok(JClass::from(cls_obj))
+    }
+
+    pub fn files_dir() -> Result<PathBuf, String> {
+        let ctx = ndk_context::android_context();
+        let vm = unsafe { JavaVM::from_raw(ctx.vm().cast()) }
+            .map_err(|e| format!("Failed to acquire Android JavaVM: {e}"))?;
+        let mut env = vm
+            .attach_current_thread()
+            .map_err(|e| format!("Failed to attach thread to Android JVM: {e}"))?;
+        let activity = unsafe { JObject::from_raw(ctx.context().cast()) };
+        let cls = load_bridge_class(&mut env, &activity)?;
+        let ret = env
+            .call_static_method(
+                &cls,
+                "getFilesDir",
+                "(Landroid/content/Context;)Ljava/lang/String;",
+                &[JValue::Object(&activity)],
+            )
+            .and_then(|v| v.l())
+            .map_err(|e| format!("Failed calling DbBridge.getFilesDir: {e}"))?;
+        let jstr = JString::from(ret);
+        let dir_str: String = env
+            .get_string(&jstr)
+            .map_err(|e| format!("Failed decoding Android filesDir: {e}"))?
+            .into();
+        Ok(PathBuf::from(dir_str))
+    }
+
+    pub fn pick_import_db() -> Result<PickerResult<PathBuf>, String> {
+        let ctx = ndk_context::android_context();
+        let vm = unsafe { JavaVM::from_raw(ctx.vm().cast()) }
+            .map_err(|e| format!("Failed to acquire Android JavaVM: {e}"))?;
+        let mut env = vm
+            .attach_current_thread()
+            .map_err(|e| format!("Failed to attach thread to Android JVM: {e}"))?;
+        let activity = unsafe { JObject::from_raw(ctx.context().cast()) };
+        let cls = load_bridge_class(&mut env, &activity)?;
+        let ret = env
+            .call_static_method(
+                &cls,
+                "pickImportDb",
+                "(Landroid/content/Context;)Ljava/lang/String;",
+                &[JValue::Object(&activity)],
+            )
+            .and_then(|v| v.l())
+            .map_err(|e| format!("Failed calling DbBridge.pickImportDb: {e}"))?;
+        let jstr = JString::from(ret);
+        let outcome: String = env
+            .get_string(&jstr)
+            .map_err(|e| format!("Failed decoding picker outcome: {e}"))?
+            .into();
+        if outcome == "CANCELLED" {
+            Ok(PickerResult::Cancelled)
+        } else if let Some(path) = outcome.strip_prefix("OK:") {
+            Ok(PickerResult::Selected(PathBuf::from(path)))
+        } else {
+            Err(outcome.strip_prefix("ERR:").unwrap_or(&outcome).to_string())
+        }
+    }
+
+    pub fn export_db(source_path: &Path) -> Result<PickerResult<()>, String> {
+        let ctx = ndk_context::android_context();
+        let vm = unsafe { JavaVM::from_raw(ctx.vm().cast()) }
+            .map_err(|e| format!("Failed to acquire Android JavaVM: {e}"))?;
+        let mut env = vm
+            .attach_current_thread()
+            .map_err(|e| format!("Failed to attach thread to Android JVM: {e}"))?;
+        let activity = unsafe { JObject::from_raw(ctx.context().cast()) };
+        let cls = load_bridge_class(&mut env, &activity)?;
+        let j_source = env
+            .new_string(source_path.to_string_lossy().as_ref())
+            .map_err(|e| format!("Failed allocating export source path: {e}"))?;
+        let ret = env
+            .call_static_method(
+                &cls,
+                "exportDb",
+                "(Landroid/content/Context;Ljava/lang/String;)Ljava/lang/String;",
+                &[JValue::Object(&activity), JValue::Object(&j_source)],
+            )
+            .and_then(|v| v.l())
+            .map_err(|e| format!("Failed calling DbBridge.exportDb: {e}"))?;
+        let jstr = JString::from(ret);
+        let outcome: String = env
+            .get_string(&jstr)
+            .map_err(|e| format!("Failed decoding export outcome: {e}"))?
+            .into();
+        match outcome.as_str() {
+            "OK" => Ok(PickerResult::Selected(())),
+            "CANCELLED" => Ok(PickerResult::Cancelled),
+            other => Err(other.strip_prefix("ERR:").unwrap_or(other).to_string()),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -761,5 +988,34 @@ mod tests {
         assert!(store.devices.is_empty());
         assert_eq!(report.standards_read, 0);
         assert_eq!(report.uncertainty_budgets_found, 2);
+    }
+
+    #[test]
+    fn run_blocking_executes_closure_on_worker_thread_and_resolves() {
+        use std::task::Wake;
+        struct ThreadWaker(std::thread::Thread);
+        impl Wake for ThreadWaker {
+            fn wake(self: Arc<Self>) {
+                self.0.unpark();
+            }
+        }
+
+        let main_id = std::thread::current().id();
+        let mut fut = std::pin::pin!(run_blocking(move || {
+            let worker_id = std::thread::current().id();
+            assert_ne!(worker_id, main_id);
+            42usize
+        }));
+        let waker = Waker::from(Arc::new(ThreadWaker(std::thread::current())));
+        let mut cx = Context::from_waker(&waker);
+        loop {
+            match fut.as_mut().poll(&mut cx) {
+                Poll::Ready(val) => {
+                    assert_eq!(val, 42);
+                    break;
+                }
+                Poll::Pending => std::thread::park_timeout(std::time::Duration::from_millis(50)),
+            }
+        }
     }
 }

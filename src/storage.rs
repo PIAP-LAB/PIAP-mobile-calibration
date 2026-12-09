@@ -7,6 +7,9 @@ use crate::models::{DeviceKind, DeviceStore, HumidityTempCurve};
 
 /// Returns the base directory for persistent application data.
 pub fn data_dir() -> PathBuf {
+    if let Some(dir) = crate::db::android_files_dir() {
+        return dir;
+    }
     if let Some(proj) = ProjectDirs::from("pl", "piap", "calibration-suite") {
         return proj.data_local_dir().to_path_buf();
     }
