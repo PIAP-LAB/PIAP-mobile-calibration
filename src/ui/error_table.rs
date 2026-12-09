@@ -296,6 +296,29 @@ pub fn HumidityErrorTableView(
                     }
                 }
 
+                div { class: "result-grid",
+                    if let Some((tx, te)) = eval_t {
+                        div { class: "result-tile result-tile-temp",
+                            span { class: "result-label", "Temp ({temp_dev.code})" }
+                            strong { class: "result-value mono temp-accent", "True: {format_clean(tx + te.correction, t_dec)} °C" }
+                            span { class: "result-sub mono", "ΔT {format_signed(te.correction, t_dec)} °C" }
+                            if te.extrapolated {
+                                span { class: "warn-pill", "clamped" }
+                            }
+                        }
+                    }
+                    if let Some((rx, re)) = eval_rh {
+                        div { class: "result-tile result-tile-humidity",
+                            span { class: "result-label", "RH ({rh_dev.code} @ {format_clean(matched_temp_c, 1)}°C)" }
+                            strong { class: "result-value mono humidity-accent", "True: {format_clean(rx + re.correction, rh_dec)} %RH" }
+                            span { class: "result-sub mono", "ΔRH {format_signed(re.correction, rh_dec)} %RH" }
+                            if re.extrapolated {
+                                span { class: "warn-pill", "clamped" }
+                            }
+                        }
+                    }
+                }
+
                 if let Some(reason) = &match_reason {
                     div { class: "match-banner",
                         div { class: "match-banner-top",
@@ -326,29 +349,6 @@ pub fn HumidityErrorTableView(
                 } else {
                     div { class: "alert-error",
                         "Humidity device {rh_dev.code} has no temperature curves configured."
-                    }
-                }
-
-                div { class: "result-grid",
-                    if let Some((tx, te)) = eval_t {
-                        div { class: "result-tile result-tile-temp",
-                            span { class: "result-label", "Temp ({temp_dev.code})" }
-                            strong { class: "result-value mono temp-accent", "ΔT {format_signed(te.correction, t_dec)} °C" }
-                            span { class: "result-sub mono", "True: {format_clean(tx + te.correction, t_dec)} °C" }
-                            if te.extrapolated {
-                                span { class: "warn-pill", "clamped" }
-                            }
-                        }
-                    }
-                    if let Some((rx, re)) = eval_rh {
-                        div { class: "result-tile result-tile-humidity",
-                            span { class: "result-label", "RH ({rh_dev.code} @ {format_clean(matched_temp_c, 1)}°C)" }
-                            strong { class: "result-value mono humidity-accent", "ΔRH {format_signed(re.correction, rh_dec)} %RH" }
-                            span { class: "result-sub mono", "True: {format_clean(rx + re.correction, rh_dec)} %RH" }
-                            if re.extrapolated {
-                                span { class: "warn-pill", "clamped" }
-                            }
-                        }
                     }
                 }
             }
