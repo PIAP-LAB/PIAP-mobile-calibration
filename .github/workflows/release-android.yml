@@ -208,6 +208,17 @@ jobs:
 
           rm -f aligned.apk
           "$BUILD_TOOLS/apksigner" verify --verbose "$OUT_APK"
+          python3 - "$OUT_APK" <<'PY'
+          import sys, zipfile
+          apk = sys.argv[1]
+          with zipfile.ZipFile(apk) as zf:
+              dex = b"".join(zf.read(n) for n in zf.namelist() if n.endswith(".dex"))
+          required = [b"ApkUpdater", b"DbBridge", b"DbPickerActivity", b"FileProvider"]
+          missing = [r.decode() for r in required if r not in dex]
+          if missing:
+              raise SystemExit(f"ERROR: Missing required JNI classes in APK DEX (stripped by R8?): {missing}")
+          print("Verified all PIAP JNI classes present in APK DEX:", [r.decode() for r in required])
+          PY
           sha256sum "$OUT_APK" > "${OUT_APK}.sha256"
           ls -lh dist
 

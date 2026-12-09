@@ -523,6 +523,42 @@ def inject_db_picker(app_dir: Path, manifest_path: Path) -> None:
     )
 
 
+def inject_proguard_keep_rules(app_dir: Path) -> None:
+    """Prevent R8/ProGuard from stripping JNI-only classes and FileProvider."""
+    keep_block = (
+        "\n# Keep PIAP JNI bridge classes invoked from Rust\n"
+        "-keep class pl.piap.calibration.** { *; }\n"
+        "-keep class androidx.core.content.FileProvider { *; }\n"
+    )
+    pro_files = {app_dir / "proguard-rules.pro"}
+    pro_files.update(app_dir.rglob("*.pro"))
+    for pro_file in sorted(pro_files):
+        existing = pro_file.read_text(encoding="utf-8") if pro_file.exists() else ""
+        if "-keep class pl.piap.calibration.**" not in existing:
+            pro_file.write_text(existing + keep_block, encoding="utf-8")
+
+    for name in ("build.gradle.kts", "build.gradle"):
+        gradle_file = app_dir / name
+        if not gradle_file.exists():
+            continue
+        text = gradle_file.read_text(encoding="utf-8")
+        if "proguard-rules.pro" in text:
+            continue
+        if name.endswith(".kts"):
+            text = re.sub(
+                r"(isMinifyEnabled\s*=\s*true)",
+                r'\1\n            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")',
+                text,
+            )
+        else:
+            text = re.sub(
+                r"(minifyEnabled\s+true)",
+                r"\1\n            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'",
+                text,
+            )
+        gradle_file.write_text(text, encoding="utf-8")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Inject PIAP Android launcher icons and version info.")
     parser.add_argument("--icon", type=Path, default=Path("assets/piap-icon.png"))
@@ -543,6 +579,7 @@ def main() -> None:
     patch_gradle_version(app_dir, args.version_code, args.version_name)
     inject_self_updater(app_dir, res_dir, manifest_path)
     inject_db_picker(app_dir, manifest_path)
+    inject_proguard_keep_rules(app_dir)
     print(
         f"Injected PIAP 'P' launcher icon, self-updater, DB picker, app_name='{args.app_name}', "
         f"and version {args.version_name} ({args.version_code}) into {app_dir}"

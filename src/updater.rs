@@ -229,6 +229,29 @@ mod android_jni {
 
     use super::InstallOutcome;
 
+    fn clear_pending_exception(env: &mut JNIEnv<'_>) {
+        if env.exception_check().unwrap_or(false) {
+            let _ = env.exception_clear();
+        }
+    }
+
+    fn with_android_env<T>(
+        f: impl FnOnce(&mut JNIEnv<'_>, &JObject<'_>) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let ctx = ndk_context::android_context();
+        let vm = unsafe { JavaVM::from_raw(ctx.vm().cast()) }
+            .map_err(|e| format!("Failed to acquire Android JavaVM: {e}"))?;
+        let mut env = vm
+            .attach_current_thread()
+            .map_err(|e| format!("Failed to attach thread to Android JVM: {e}"))?;
+        let activity = unsafe { JObject::from_raw(ctx.context().cast()) };
+        let res = f(&mut env, &activity);
+        if res.is_err() {
+            clear_pending_exception(&mut env);
+        }
+        res
+    }
+
     fn load_updater_class<'a>(
         env: &mut JNIEnv<'a>,
         activity: &JObject<'_>,
@@ -253,62 +276,52 @@ mod android_jni {
     }
 
     pub fn updates_dir() -> Result<PathBuf, String> {
-        let ctx = ndk_context::android_context();
-        let vm = unsafe { JavaVM::from_raw(ctx.vm().cast()) }
-            .map_err(|e| format!("Failed to acquire Android JavaVM: {e}"))?;
-        let mut env = vm
-            .attach_current_thread()
-            .map_err(|e| format!("Failed to attach thread to Android JVM: {e}"))?;
-        let activity = unsafe { JObject::from_raw(ctx.context().cast()) };
-        let cls = load_updater_class(&mut env, &activity)?;
-        let ret = env
-            .call_static_method(
-                &cls,
-                "getUpdatesDir",
-                "(Landroid/content/Context;)Ljava/lang/String;",
-                &[JValue::Object(&activity)],
-            )
-            .and_then(|v| v.l())
-            .map_err(|e| format!("Failed calling ApkUpdater.getUpdatesDir: {e}"))?;
-        let jstr = JString::from(ret);
-        let dir_str: String = env
-            .get_string(&jstr)
-            .map_err(|e| format!("Failed decoding updates directory path: {e}"))?
-            .into();
-        Ok(PathBuf::from(dir_str))
+        with_android_env(|env, activity| {
+            let cls = load_updater_class(env, activity)?;
+            let ret = env
+                .call_static_method(
+                    &cls,
+                    "getUpdatesDir",
+                    "(Landroid/content/Context;)Ljava/lang/String;",
+                    &[JValue::Object(activity)],
+                )
+                .and_then(|v| v.l())
+                .map_err(|e| format!("Failed calling ApkUpdater.getUpdatesDir: {e}"))?;
+            let jstr = JString::from(ret);
+            let dir_str: String = env
+                .get_string(&jstr)
+                .map_err(|e| format!("Failed decoding updates directory path: {e}"))?
+                .into();
+            Ok(PathBuf::from(dir_str))
+        })
     }
 
     pub fn install_apk(apk_path: &str) -> Result<InstallOutcome, String> {
-        let ctx = ndk_context::android_context();
-        let vm = unsafe { JavaVM::from_raw(ctx.vm().cast()) }
-            .map_err(|e| format!("Failed to acquire Android JavaVM: {e}"))?;
-        let mut env = vm
-            .attach_current_thread()
-            .map_err(|e| format!("Failed to attach thread to Android JVM: {e}"))?;
-        let activity = unsafe { JObject::from_raw(ctx.context().cast()) };
-        let cls = load_updater_class(&mut env, &activity)?;
-        let j_path = env
-            .new_string(apk_path)
-            .map_err(|e| format!("Failed allocating APK path string: {e}"))?;
-        let ret = env
-            .call_static_method(
-                &cls,
-                "installApk",
-                "(Landroid/content/Context;Ljava/lang/String;)Ljava/lang/String;",
-                &[JValue::Object(&activity), JValue::Object(&j_path)],
-            )
-            .and_then(|v| v.l())
-            .map_err(|e| format!("Failed calling ApkUpdater.installApk: {e}"))?;
-        let jstr = JString::from(ret);
-        let outcome: String = env
-            .get_string(&jstr)
-            .map_err(|e| format!("Failed decoding installer outcome: {e}"))?
-            .into();
-        match outcome.as_str() {
-            "OK" => Ok(InstallOutcome::InstallerLaunched),
-            "NEEDS_PERMISSION" => Ok(InstallOutcome::PermissionRequested),
-            other => Err(other.strip_prefix("ERR:").unwrap_or(other).to_string()),
-        }
+        with_android_env(|env, activity| {
+            let cls = load_updater_class(env, activity)?;
+            let j_path = env
+                .new_string(apk_path)
+                .map_err(|e| format!("Failed allocating APK path string: {e}"))?;
+            let ret = env
+                .call_static_method(
+                    &cls,
+                    "installApk",
+                    "(Landroid/content/Context;Ljava/lang/String;)Ljava/lang/String;",
+                    &[JValue::Object(activity), JValue::Object(&j_path)],
+                )
+                .and_then(|v| v.l())
+                .map_err(|e| format!("Failed calling ApkUpdater.installApk: {e}"))?;
+            let jstr = JString::from(ret);
+            let outcome: String = env
+                .get_string(&jstr)
+                .map_err(|e| format!("Failed decoding installer outcome: {e}"))?
+                .into();
+            match outcome.as_str() {
+                "OK" => Ok(InstallOutcome::InstallerLaunched),
+                "NEEDS_PERMISSION" => Ok(InstallOutcome::PermissionRequested),
+                other => Err(other.strip_prefix("ERR:").unwrap_or(other).to_string()),
+            }
+        })
     }
 }
 

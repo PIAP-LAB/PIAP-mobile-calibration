@@ -638,6 +638,29 @@ mod android_jni {
 
     use super::PickerResult;
 
+    fn clear_pending_exception(env: &mut JNIEnv<'_>) {
+        if env.exception_check().unwrap_or(false) {
+            let _ = env.exception_clear();
+        }
+    }
+
+    fn with_android_env<T>(
+        f: impl FnOnce(&mut JNIEnv<'_>, &JObject<'_>) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let ctx = ndk_context::android_context();
+        let vm = unsafe { JavaVM::from_raw(ctx.vm().cast()) }
+            .map_err(|e| format!("Failed to acquire Android JavaVM: {e}"))?;
+        let mut env = vm
+            .attach_current_thread()
+            .map_err(|e| format!("Failed to attach thread to Android JVM: {e}"))?;
+        let activity = unsafe { JObject::from_raw(ctx.context().cast()) };
+        let res = f(&mut env, &activity);
+        if res.is_err() {
+            clear_pending_exception(&mut env);
+        }
+        res
+    }
+
     fn load_bridge_class<'a>(
         env: &mut JNIEnv<'a>,
         activity: &JObject<'_>,
@@ -662,94 +685,77 @@ mod android_jni {
     }
 
     pub fn files_dir() -> Result<PathBuf, String> {
-        let ctx = ndk_context::android_context();
-        let vm = unsafe { JavaVM::from_raw(ctx.vm().cast()) }
-            .map_err(|e| format!("Failed to acquire Android JavaVM: {e}"))?;
-        let mut env = vm
-            .attach_current_thread()
-            .map_err(|e| format!("Failed to attach thread to Android JVM: {e}"))?;
-        let activity = unsafe { JObject::from_raw(ctx.context().cast()) };
-        let cls = load_bridge_class(&mut env, &activity)?;
-        let ret = env
-            .call_static_method(
-                &cls,
-                "getFilesDir",
-                "(Landroid/content/Context;)Ljava/lang/String;",
-                &[JValue::Object(&activity)],
-            )
-            .and_then(|v| v.l())
-            .map_err(|e| format!("Failed calling DbBridge.getFilesDir: {e}"))?;
-        let jstr = JString::from(ret);
-        let dir_str: String = env
-            .get_string(&jstr)
-            .map_err(|e| format!("Failed decoding Android filesDir: {e}"))?
-            .into();
-        Ok(PathBuf::from(dir_str))
+        with_android_env(|env, activity| {
+            let file_obj = env
+                .call_method(activity, "getFilesDir", "()Ljava/io/File;", &[])
+                .and_then(|v| v.l())
+                .map_err(|e| format!("Failed calling Context.getFilesDir: {e}"))?;
+            let path_obj = env
+                .call_method(&file_obj, "getAbsolutePath", "()Ljava/lang/String;", &[])
+                .and_then(|v| v.l())
+                .map_err(|e| format!("Failed calling File.getAbsolutePath: {e}"))?;
+            let jstr = JString::from(path_obj);
+            let dir_str: String = env
+                .get_string(&jstr)
+                .map_err(|e| format!("Failed decoding Android filesDir: {e}"))?
+                .into();
+            Ok(PathBuf::from(dir_str))
+        })
     }
 
     pub fn pick_import_db() -> Result<PickerResult<PathBuf>, String> {
-        let ctx = ndk_context::android_context();
-        let vm = unsafe { JavaVM::from_raw(ctx.vm().cast()) }
-            .map_err(|e| format!("Failed to acquire Android JavaVM: {e}"))?;
-        let mut env = vm
-            .attach_current_thread()
-            .map_err(|e| format!("Failed to attach thread to Android JVM: {e}"))?;
-        let activity = unsafe { JObject::from_raw(ctx.context().cast()) };
-        let cls = load_bridge_class(&mut env, &activity)?;
-        let ret = env
-            .call_static_method(
-                &cls,
-                "pickImportDb",
-                "(Landroid/content/Context;)Ljava/lang/String;",
-                &[JValue::Object(&activity)],
-            )
-            .and_then(|v| v.l())
-            .map_err(|e| format!("Failed calling DbBridge.pickImportDb: {e}"))?;
-        let jstr = JString::from(ret);
-        let outcome: String = env
-            .get_string(&jstr)
-            .map_err(|e| format!("Failed decoding picker outcome: {e}"))?
-            .into();
-        if outcome == "CANCELLED" {
-            Ok(PickerResult::Cancelled)
-        } else if let Some(path) = outcome.strip_prefix("OK:") {
-            Ok(PickerResult::Selected(PathBuf::from(path)))
-        } else {
-            Err(outcome.strip_prefix("ERR:").unwrap_or(&outcome).to_string())
-        }
+        with_android_env(|env, activity| {
+            let cls = load_bridge_class(env, activity)?;
+            let ret = env
+                .call_static_method(
+                    &cls,
+                    "pickImportDb",
+                    "(Landroid/content/Context;)Ljava/lang/String;",
+                    &[JValue::Object(activity)],
+                )
+                .and_then(|v| v.l())
+                .map_err(|e| format!("Failed calling DbBridge.pickImportDb: {e}"))?;
+            let jstr = JString::from(ret);
+            let outcome: String = env
+                .get_string(&jstr)
+                .map_err(|e| format!("Failed decoding picker outcome: {e}"))?
+                .into();
+            if outcome == "CANCELLED" {
+                Ok(PickerResult::Cancelled)
+            } else if let Some(path) = outcome.strip_prefix("OK:") {
+                Ok(PickerResult::Selected(PathBuf::from(path)))
+            } else {
+                Err(outcome.strip_prefix("ERR:").unwrap_or(&outcome).to_string())
+            }
+        })
     }
 
     pub fn export_db(source_path: &Path) -> Result<PickerResult<()>, String> {
-        let ctx = ndk_context::android_context();
-        let vm = unsafe { JavaVM::from_raw(ctx.vm().cast()) }
-            .map_err(|e| format!("Failed to acquire Android JavaVM: {e}"))?;
-        let mut env = vm
-            .attach_current_thread()
-            .map_err(|e| format!("Failed to attach thread to Android JVM: {e}"))?;
-        let activity = unsafe { JObject::from_raw(ctx.context().cast()) };
-        let cls = load_bridge_class(&mut env, &activity)?;
-        let j_source = env
-            .new_string(source_path.to_string_lossy().as_ref())
-            .map_err(|e| format!("Failed allocating export source path: {e}"))?;
-        let ret = env
-            .call_static_method(
-                &cls,
-                "exportDb",
-                "(Landroid/content/Context;Ljava/lang/String;)Ljava/lang/String;",
-                &[JValue::Object(&activity), JValue::Object(&j_source)],
-            )
-            .and_then(|v| v.l())
-            .map_err(|e| format!("Failed calling DbBridge.exportDb: {e}"))?;
-        let jstr = JString::from(ret);
-        let outcome: String = env
-            .get_string(&jstr)
-            .map_err(|e| format!("Failed decoding export outcome: {e}"))?
-            .into();
-        match outcome.as_str() {
-            "OK" => Ok(PickerResult::Selected(())),
-            "CANCELLED" => Ok(PickerResult::Cancelled),
-            other => Err(other.strip_prefix("ERR:").unwrap_or(other).to_string()),
-        }
+        with_android_env(|env, activity| {
+            let cls = load_bridge_class(env, activity)?;
+            let j_source = env
+                .new_string(source_path.to_string_lossy().as_ref())
+                .map_err(|e| format!("Failed allocating export source path: {e}"))?;
+            let ret = env
+                .call_static_method(
+                    &cls,
+                    "exportDb",
+                    "(Landroid/content/Context;Ljava/lang/String;)Ljava/lang/String;",
+                    &[JValue::Object(activity), JValue::Object(&j_source)],
+                )
+                .and_then(|v| v.l())
+                .map_err(|e| format!("Failed calling DbBridge.exportDb: {e}"))?;
+            let jstr = JString::from(ret);
+            let outcome: String = env
+                .get_string(&jstr)
+                .map_err(|e| format!("Failed decoding export outcome: {e}"))?
+                .into();
+            match outcome.as_str() {
+                "OK" => Ok(PickerResult::Selected(())),
+                "CANCELLED" => Ok(PickerResult::Cancelled),
+                other => Err(other.strip_prefix("ERR:").unwrap_or(other).to_string()),
+            }
+        })
     }
 }
 
