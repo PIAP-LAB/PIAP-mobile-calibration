@@ -9,7 +9,7 @@ use dioxus::prelude::*;
 use piap_calibration_mobile_suite::config::{releases_page_url, APP_VERSION};
 use piap_calibration_mobile_suite::models::DeviceKind;
 use piap_calibration_mobile_suite::storage;
-use piap_calibration_mobile_suite::updater::{self, ReleaseInfo, UpdateStatus};
+use piap_calibration_mobile_suite::updater::{self, InstallOutcome, ReleaseInfo, UpdateStatus};
 
 const MAIN_CSS: Asset = asset!("/assets/main.css");
 pub const PIAP_LOGO: Asset = asset!("/assets/piap-logo.png");
@@ -122,7 +122,13 @@ pub fn trigger_update_check(mut update_status: Signal<UpdateStatus>, silent_erro
     }
     spawn(async move {
         match updater::check_for_updates().await {
-            Ok(Some(release)) => update_status.set(UpdateStatus::UpdateAvailable(release)),
+            Ok(Some(release)) => {
+                if cfg!(target_os = "android") && release.apk_download_url.is_some() {
+                    download_and_install_apk(update_status, release).await;
+                } else {
+                    update_status.set(UpdateStatus::UpdateAvailable(release));
+                }
+            }
             Ok(None) => {
                 if silent_errors {
                     update_status.set(UpdateStatus::Idle);
@@ -141,14 +147,26 @@ pub fn trigger_update_check(mut update_status: Signal<UpdateStatus>, silent_erro
     });
 }
 
-fn trigger_apk_download(mut update_status: Signal<UpdateStatus>, release: ReleaseInfo) {
-    update_status.set(UpdateStatus::Downloading);
+fn trigger_apk_download_and_install(update_status: Signal<UpdateStatus>, release: ReleaseInfo) {
     spawn(async move {
-        match updater::download_apk(&release).await {
-            Ok(path) => update_status.set(UpdateStatus::Downloaded { path, release }),
-            Err(err) => update_status.set(UpdateStatus::Error(err)),
-        }
+        download_and_install_apk(update_status, release).await;
     });
+}
+
+async fn download_and_install_apk(mut update_status: Signal<UpdateStatus>, release: ReleaseInfo) {
+    update_status.set(UpdateStatus::Downloading(release.clone()));
+    match updater::download_apk(&release).await {
+        Ok(path) => match updater::install_apk(&path) {
+            Ok(outcome) => update_status.set(UpdateStatus::Downloaded {
+                path,
+                release,
+                needs_permission: outcome == InstallOutcome::PermissionRequested,
+                installer_launched: outcome == InstallOutcome::InstallerLaunched,
+            }),
+            Err(err) => update_status.set(UpdateStatus::Error(err)),
+        },
+        Err(err) => update_status.set(UpdateStatus::Error(err)),
+    }
 }
 
 #[component]
@@ -157,7 +175,7 @@ fn UpdateBanner(mut update_status: Signal<UpdateStatus>) -> Element {
     match status {
         UpdateStatus::UpdateAvailable(release) => {
             let release_for_dl = release.clone();
-            let apk_url = release.apk_download_url.clone();
+            let has_apk = release.apk_download_url.is_some();
             let size_label = release
                 .apk_size_bytes
                 .map(|b| format!("{:.1} MB", b as f64 / (1024.0 * 1024.0)))
@@ -174,17 +192,11 @@ fn UpdateBanner(mut update_status: Signal<UpdateStatus>) -> Element {
                         }
                     }
                     div { class: "update-banner-actions",
-                        if let Some(url) = apk_url {
-                            a {
-                                class: "btn btn-sm btn-primary",
-                                href: "{url}",
-                                target: "_blank",
-                                "Install APK ({size_label})"
-                            }
+                        if has_apk {
                             button {
-                                class: "btn btn-sm btn-ghost",
-                                onclick: move |_| trigger_apk_download(update_status, release_for_dl.clone()),
-                                "Save Local"
+                                class: "btn btn-sm btn-primary",
+                                onclick: move |_| trigger_apk_download_and_install(update_status, release_for_dl.clone()),
+                                "Update Now ({size_label})"
                             }
                         }
                         a {
@@ -202,32 +214,74 @@ fn UpdateBanner(mut update_status: Signal<UpdateStatus>) -> Element {
                 }
             }
         }
-        UpdateStatus::Downloading => rsx! {
-            div { class: "update-banner update-info",
-                span { "Downloading Android APK from GitHub Releases..." }
-            }
-        },
-        UpdateStatus::Downloaded { path, release } => rsx! {
-            div { class: "update-banner update-success",
-                div { class: "update-banner-text",
-                    strong { "Downloaded {release.tag} " }
-                    span { class: "mono-small", "Saved to: {path}" }
-                }
-                div { class: "update-banner-actions",
-                    a {
-                        class: "btn btn-sm btn-ghost",
-                        href: "{release.html_url}",
-                        target: "_blank",
-                        "Release Notes"
-                    }
-                    button {
-                        class: "btn btn-sm btn-ghost",
-                        onclick: move |_| update_status.set(UpdateStatus::Idle),
-                        "Close"
-                    }
+        UpdateStatus::Downloading(release) => {
+            let size_hint = release
+                .apk_size_bytes
+                .map(|b| format!(" ({:.1} MB)", b as f64 / (1024.0 * 1024.0)))
+                .unwrap_or_default();
+            rsx! {
+                div { class: "update-banner update-info",
+                    span { "Downloading update {release.tag}{size_hint}..." }
                 }
             }
-        },
+        }
+        UpdateStatus::Downloaded {
+            path,
+            release,
+            needs_permission,
+            installer_launched,
+        } => {
+            let path_for_install = path.clone();
+            let release_for_install = release.clone();
+            let banner_class = if needs_permission {
+                "update-banner update-available"
+            } else {
+                "update-banner update-success"
+            };
+            rsx! {
+                div { class: "{banner_class}",
+                    div { class: "update-banner-text",
+                        if needs_permission {
+                            strong { "Permission needed for {release.tag}: " }
+                            span { "Allow 'Install unknown apps' for PIAP calibration in Android Settings, then tap Install Now." }
+                        } else if installer_launched {
+                            strong { "Update {release.tag} downloaded — installer opened." }
+                        } else {
+                            strong { "Downloaded {release.tag} " }
+                            span { class: "mono-small", "Saved to: {path}" }
+                        }
+                    }
+                    div { class: "update-banner-actions",
+                        if needs_permission || installer_launched {
+                            button {
+                                class: "btn btn-sm btn-primary",
+                                onclick: move |_| match updater::install_apk(&path_for_install) {
+                                    Ok(outcome) => update_status.set(UpdateStatus::Downloaded {
+                                        path: path_for_install.clone(),
+                                        release: release_for_install.clone(),
+                                        needs_permission: outcome == InstallOutcome::PermissionRequested,
+                                        installer_launched: outcome == InstallOutcome::InstallerLaunched,
+                                    }),
+                                    Err(err) => update_status.set(UpdateStatus::Error(err)),
+                                },
+                                "Install Now"
+                            }
+                        }
+                        a {
+                            class: "btn btn-sm btn-ghost",
+                            href: "{release.html_url}",
+                            target: "_blank",
+                            "Release Notes"
+                        }
+                        button {
+                            class: "btn btn-sm btn-ghost",
+                            onclick: move |_| update_status.set(UpdateStatus::Idle),
+                            "Close"
+                        }
+                    }
+                }
+            }
+        }
         UpdateStatus::Error(err) => rsx! {
             div { class: "update-banner update-error",
                 div { class: "update-banner-text",

@@ -12,3 +12,5 @@ Thumbs.db
 .vscode/
 .idea/
 piap_calibration_data/
+__pycache__/
+*.pyc

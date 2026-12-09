@@ -22,6 +22,17 @@ pub struct ReleaseInfo {
     pub apk_size_bytes: Option<u64>,
 }
 
+/// Outcome of launching the downloaded APK installer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InstallOutcome {
+    /// Android system package installer activity was launched.
+    InstallerLaunched,
+    /// Android opened the "Install unknown apps" permission screen for this app.
+    PermissionRequested,
+    /// Non-Android platform: APK was saved locally.
+    SavedLocallyOnly,
+}
+
 /// UI-facing state for the GitHub Releases auto-updater.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpdateStatus {
@@ -29,8 +40,13 @@ pub enum UpdateStatus {
     Checking,
     UpToDate,
     UpdateAvailable(ReleaseInfo),
-    Downloading,
-    Downloaded { path: String, release: ReleaseInfo },
+    Downloading(ReleaseInfo),
+    Downloaded {
+        path: String,
+        release: ReleaseInfo,
+        needs_permission: bool,
+        installer_launched: bool,
+    },
     Error(String),
 }
 
@@ -129,6 +145,17 @@ pub async fn check_for_updates() -> Result<Option<ReleaseInfo>, String> {
     }
 }
 
+fn updates_dir() -> PathBuf {
+    #[cfg(target_os = "android")]
+    {
+        android_jni::updates_dir().unwrap_or_else(|_| data_dir().join("updates"))
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        data_dir().join("updates")
+    }
+}
+
 /// Downloads the APK asset for `release` into the local updates directory and returns its file path.
 pub async fn download_apk(release: &ReleaseInfo) -> Result<String, String> {
     let url = release
@@ -159,14 +186,130 @@ pub async fn download_apk(release: &ReleaseInfo) -> Result<String, String> {
         .await
         .map_err(|e| format!("Failed reading APK bytes: {e}"))?;
 
-    let updates_dir: PathBuf = data_dir().join("updates");
-    fs::create_dir_all(&updates_dir)
-        .map_err(|e| format!("Failed to create updates folder: {e}"))?;
-    let dest = updates_dir.join(file_name);
+    let dir = updates_dir();
+    fs::create_dir_all(&dir).map_err(|e| format!("Failed to create updates folder: {e}"))?;
+    if let Ok(entries) = fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let entry_path = entry.path();
+            if entry_path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("apk"))
+            {
+                let _ = fs::remove_file(entry_path);
+            }
+        }
+    }
+    let dest = dir.join(file_name);
     fs::write(&dest, &bytes)
         .map_err(|e| format!("Failed to write APK to {}: {e}", dest.display()))?;
 
     Ok(dest.display().to_string())
+}
+
+/// Launches the platform package installer for a downloaded APK when supported.
+pub fn install_apk(apk_path: &str) -> Result<InstallOutcome, String> {
+    #[cfg(target_os = "android")]
+    {
+        android_jni::install_apk(apk_path)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = apk_path;
+        Ok(InstallOutcome::SavedLocallyOnly)
+    }
+}
+
+#[cfg(target_os = "android")]
+mod android_jni {
+    use std::path::PathBuf;
+
+    use jni::objects::{JClass, JObject, JString, JValue};
+    use jni::{JNIEnv, JavaVM};
+
+    use super::InstallOutcome;
+
+    fn load_updater_class<'a>(
+        env: &mut JNIEnv<'a>,
+        activity: &JObject<'_>,
+    ) -> Result<JClass<'a>, String> {
+        let class_loader = env
+            .call_method(activity, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])
+            .and_then(|v| v.l())
+            .map_err(|e| format!("Failed to get Android ClassLoader: {e}"))?;
+        let class_name = env
+            .new_string("pl.piap.calibration.ApkUpdater")
+            .map_err(|e| format!("Failed to allocate ApkUpdater class name: {e}"))?;
+        let cls_obj = env
+            .call_method(
+                &class_loader,
+                "loadClass",
+                "(Ljava/lang/String;)Ljava/lang/Class;",
+                &[JValue::Object(&class_name)],
+            )
+            .and_then(|v| v.l())
+            .map_err(|e| format!("Failed to load ApkUpdater class: {e}"))?;
+        Ok(JClass::from(cls_obj))
+    }
+
+    pub fn updates_dir() -> Result<PathBuf, String> {
+        let ctx = ndk_context::android_context();
+        let vm = unsafe { JavaVM::from_raw(ctx.vm().cast()) }
+            .map_err(|e| format!("Failed to acquire Android JavaVM: {e}"))?;
+        let mut env = vm
+            .attach_current_thread()
+            .map_err(|e| format!("Failed to attach thread to Android JVM: {e}"))?;
+        let activity = unsafe { JObject::from_raw(ctx.context().cast()) };
+        let cls = load_updater_class(&mut env, &activity)?;
+        let ret = env
+            .call_static_method(
+                &cls,
+                "getUpdatesDir",
+                "(Landroid/content/Context;)Ljava/lang/String;",
+                &[JValue::Object(&activity)],
+            )
+            .and_then(|v| v.l())
+            .map_err(|e| format!("Failed calling ApkUpdater.getUpdatesDir: {e}"))?;
+        let jstr = JString::from(ret);
+        let dir_str: String = env
+            .get_string(&jstr)
+            .map_err(|e| format!("Failed decoding updates directory path: {e}"))?
+            .into();
+        Ok(PathBuf::from(dir_str))
+    }
+
+    pub fn install_apk(apk_path: &str) -> Result<InstallOutcome, String> {
+        let ctx = ndk_context::android_context();
+        let vm = unsafe { JavaVM::from_raw(ctx.vm().cast()) }
+            .map_err(|e| format!("Failed to acquire Android JavaVM: {e}"))?;
+        let mut env = vm
+            .attach_current_thread()
+            .map_err(|e| format!("Failed to attach thread to Android JVM: {e}"))?;
+        let activity = unsafe { JObject::from_raw(ctx.context().cast()) };
+        let cls = load_updater_class(&mut env, &activity)?;
+        let j_path = env
+            .new_string(apk_path)
+            .map_err(|e| format!("Failed allocating APK path string: {e}"))?;
+        let ret = env
+            .call_static_method(
+                &cls,
+                "installApk",
+                "(Landroid/content/Context;Ljava/lang/String;)Ljava/lang/String;",
+                &[JValue::Object(&activity), JValue::Object(&j_path)],
+            )
+            .and_then(|v| v.l())
+            .map_err(|e| format!("Failed calling ApkUpdater.installApk: {e}"))?;
+        let jstr = JString::from(ret);
+        let outcome: String = env
+            .get_string(&jstr)
+            .map_err(|e| format!("Failed decoding installer outcome: {e}"))?
+            .into();
+        match outcome.as_str() {
+            "OK" => Ok(InstallOutcome::InstallerLaunched),
+            "NEEDS_PERMISSION" => Ok(InstallOutcome::PermissionRequested),
+            other => Err(other.strip_prefix("ERR:").unwrap_or(other).to_string()),
+        }
+    }
 }
 
 fn shared_http_client() -> Result<&'static reqwest::Client, String> {

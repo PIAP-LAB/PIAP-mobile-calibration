@@ -225,6 +225,98 @@ def patch_gradle_version(app_dir: Path, version_code: int, version_name: str) ->
         gradle_file.write_text(text, encoding="utf-8")
 
 
+def inject_self_updater(app_dir: Path, res_dir: Path, manifest_path: Path) -> None:
+    """Configure FileProvider, REQUEST_INSTALL_PACKAGES, and Java ApkUpdater helper."""
+    xml_dir = res_dir / "xml"
+    xml_dir.mkdir(parents=True, exist_ok=True)
+    (xml_dir / "update_file_paths.xml").write_text(
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        "<paths>\n"
+        '    <cache-path name="updates" path="updates/" />\n'
+        '    <files-path name="files_updates" path="updates/" />\n'
+        "</paths>\n",
+        encoding="utf-8",
+    )
+
+    manifest_text = manifest_path.read_text(encoding="utf-8")
+    if "android.permission.REQUEST_INSTALL_PACKAGES" not in manifest_text:
+        manifest_text = re.sub(
+            r"<application\b",
+            '    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\n\n    <application',
+            manifest_text,
+            count=1,
+        )
+
+    if "androidx.core.content.FileProvider" not in manifest_text:
+        provider_xml = (
+            "        <provider\n"
+            '            android:name="androidx.core.content.FileProvider"\n'
+            '            android:authorities="${applicationId}.fileprovider"\n'
+            '            android:exported="false"\n'
+            '            android:grantUriPermissions="true">\n'
+            "            <meta-data\n"
+            '                android:name="android.support.FILE_PROVIDER_PATHS"\n'
+            '                android:resource="@xml/update_file_paths" />\n'
+            "        </provider>\n"
+            "    </application>"
+        )
+        manifest_text = manifest_text.replace("</application>", provider_xml, 1)
+
+    manifest_path.write_text(manifest_text, encoding="utf-8")
+
+    java_dir = app_dir / "src" / "main" / "java" / "pl" / "piap" / "calibration"
+    java_dir.mkdir(parents=True, exist_ok=True)
+    (java_dir / "ApkUpdater.java").write_text(
+        "package pl.piap.calibration;\n\n"
+        "import android.content.Context;\n"
+        "import android.content.Intent;\n"
+        "import android.net.Uri;\n"
+        "import android.os.Build;\n"
+        "import android.provider.Settings;\n"
+        "import androidx.core.content.FileProvider;\n"
+        "import java.io.File;\n\n"
+        "public final class ApkUpdater {\n"
+        "    private ApkUpdater() {}\n\n"
+        "    public static String getUpdatesDir(Context context) {\n"
+        '        File dir = new File(context.getCacheDir(), "updates");\n'
+        "        if (!dir.exists()) {\n"
+        "            dir.mkdirs();\n"
+        "        }\n"
+        "        return dir.getAbsolutePath();\n"
+        "    }\n\n"
+        "    public static String installApk(Context context, String apkPath) {\n"
+        "        try {\n"
+        "            File apkFile = new File(apkPath);\n"
+        "            if (!apkFile.exists()) {\n"
+        '                return "ERR:Downloaded APK file not found: " + apkPath;\n'
+        "            }\n"
+        "            String packageName = context.getPackageName();\n"
+        "            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O\n"
+        "                    && !context.getPackageManager().canRequestPackageInstalls()) {\n"
+        "                Intent permIntent = new Intent(\n"
+        "                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,\n"
+        '                        Uri.parse("package:" + packageName));\n'
+        "                permIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);\n"
+        "                context.startActivity(permIntent);\n"
+        '                return "NEEDS_PERMISSION";\n'
+        "            }\n"
+        "            Uri apkUri = FileProvider.getUriForFile(\n"
+        '                    context, packageName + ".fileprovider", apkFile);\n'
+        "            Intent installIntent = new Intent(Intent.ACTION_VIEW);\n"
+        '            installIntent.setDataAndType(apkUri, "application/vnd.android.package-archive");\n'
+        "            installIntent.addFlags(\n"
+        "                    Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);\n"
+        "            context.startActivity(installIntent);\n"
+        '            return "OK";\n'
+        "        } catch (Throwable t) {\n"
+        '            return "ERR:" + t.getClass().getSimpleName() + ": " + t.getMessage();\n'
+        "        }\n"
+        "    }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Inject PIAP Android launcher icons and version info.")
     parser.add_argument("--icon", type=Path, default=Path("assets/piap-icon.png"))
@@ -243,8 +335,9 @@ def main() -> None:
     patch_manifest(manifest_path)
     patch_app_name(res_dir, manifest_path, args.app_name)
     patch_gradle_version(app_dir, args.version_code, args.version_name)
+    inject_self_updater(app_dir, res_dir, manifest_path)
     print(
-        f"Injected PIAP 'P' launcher icon, app_name='{args.app_name}', "
+        f"Injected PIAP 'P' launcher icon, self-updater, app_name='{args.app_name}', "
         f"and version {args.version_name} ({args.version_code}) into {app_dir}"
     )
 
