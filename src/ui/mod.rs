@@ -306,6 +306,74 @@ fn UpdateBanner(mut update_status: Signal<UpdateStatus>) -> Element {
     }
 }
 
+/// Toggles a leading `-` sign on numeric input text, making negative entry easy without a minus key.
+pub fn toggle_number_sign(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        "-".to_string()
+    } else if let Some(rest) = trimmed.strip_prefix('-') {
+        rest.to_string()
+    } else if let Some(rest) = trimmed.strip_prefix('+') {
+        format!("-{rest}")
+    } else {
+        format!("-{trimmed}")
+    }
+}
+
+/// Numeric text box with an integrated `±` button on the left for toggling negative numbers on mobile keyboards.
+#[component]
+pub fn SignedNumberInput(
+    mut value: Signal<String>,
+    #[props(default)] placeholder: String,
+    #[props(default)] large: bool,
+    #[props(default)] on_change: Option<EventHandler<String>>,
+) -> Element {
+    let current = value.read().clone();
+    let is_negative = current.trim_start().starts_with('-');
+    let wrap_class = if large {
+        "signed-input-wrap signed-input-lg"
+    } else {
+        "signed-input-wrap"
+    };
+    let btn_class = if is_negative {
+        "sign-toggle-btn sign-toggle-active"
+    } else {
+        "sign-toggle-btn"
+    };
+
+    rsx! {
+        div { class: "{wrap_class}",
+            button {
+                class: "{btn_class}",
+                r#type: "button",
+                title: "Toggle positive/negative sign",
+                onclick: move |_| {
+                    let next = toggle_number_sign(&value.read());
+                    value.set(next.clone());
+                    if let Some(cb) = &on_change {
+                        cb.call(next);
+                    }
+                },
+                "±"
+            }
+            input {
+                class: "signed-input-field",
+                r#type: "text",
+                inputmode: "decimal",
+                placeholder: "{placeholder}",
+                value: "{current}",
+                oninput: move |evt| {
+                    let next = evt.value();
+                    value.set(next.clone());
+                    if let Some(cb) = &on_change {
+                        cb.call(next);
+                    }
+                },
+            }
+        }
+    }
+}
+
 /// Formats floating-point numbers cleanly for lab error tables without `-0.000`.
 pub fn format_clean(value: f64, decimals: usize) -> String {
     let threshold = 0.5 * 10f64.powi(-(decimals as i32));

@@ -1040,3 +1040,65 @@ body {
     flex-direction: column;
     gap: 6px;
 }
+
+/* Integrated +/- Signed Number Input */
+.signed-input-wrap {
+    display: flex;
+    align-items: stretch;
+    width: 100%;
+    min-height: 42px;
+    border-radius: 8px;
+    border: 1px solid var(--input-border);
+    background: #ffffff;
+    overflow: hidden;
+}
+
+.signed-input-wrap:focus-within {
+    border-color: var(--piap-navy);
+    box-shadow: 0 0 0 2px rgba(22, 54, 105, 0.12);
+}
+
+.sign-toggle-btn {
+    border: none;
+    border-right: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--piap-navy);
+    font-weight: 700;
+    font-size: 16px;
+    min-width: 38px;
+    padding: 0 10px;
+    cursor: pointer;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    user-select: none;
+}
+
+.sign-toggle-btn:hover {
+    background: var(--piap-blue-soft);
+}
+
+.sign-toggle-active {
+    background: var(--temp-bg);
+    color: var(--temp);
+    border-right-color: #fdba74;
+}
+
+.signed-input-field {
+    flex: 1;
+    min-width: 0;
+    width: 100%;
+    min-height: 40px;
+    padding: 8px 10px;
+    border: none;
+    background: transparent;
+    color: var(--text);
+    font-size: 15px;
+    outline: none;
+}
+
+.signed-input-lg .signed-input-field {
+    font-size: 17px;
+    font-weight: 600;
+}

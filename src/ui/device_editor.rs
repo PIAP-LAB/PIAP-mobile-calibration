@@ -8,7 +8,7 @@ use piap_calibration_mobile_suite::models::{
 use piap_calibration_mobile_suite::storage;
 
 use super::curve_chart::BezierChart;
-use super::{format_clean, format_signed, parse_num, Screen};
+use super::{format_clean, format_signed, parse_num, Screen, SignedNumberInput};
 
 /// Screen for adding or editing a device:
 /// - Temperature devices store `(Measured °C, ΔT)` points.
@@ -265,13 +265,9 @@ pub fn DeviceEditorView(
 
                     div { class: "temp-add-row",
                         div { class: "input-group",
-                            input {
-                                class: "input",
-                                r#type: "number",
-                                step: "any",
-                                placeholder: "Add temp (°C), e.g. 20",
-                                value: "{new_temp_input}",
-                                oninput: move |evt| new_temp_input.set(evt.value()),
+                            SignedNumberInput {
+                                value: new_temp_input,
+                                placeholder: "Add temp (°C), e.g. -20".to_string(),
                             }
                         }
                         button {
@@ -342,24 +338,27 @@ pub fn DeviceEditorView(
                 div { class: "point-add-row",
                     div { class: "input-group",
                         label { class: "mini-label", "Measured ({unit})" }
-                        input {
-                            class: "input",
-                            r#type: "number",
-                            step: "any",
-                            placeholder: if current_kind == DeviceKind::Temperature { "25.0" } else { "50.0" },
-                            value: "{new_x_input}",
-                            oninput: move |evt| new_x_input.set(evt.value()),
+                        if current_kind == DeviceKind::Temperature {
+                            SignedNumberInput {
+                                value: new_x_input,
+                                placeholder: "25.0".to_string(),
+                            }
+                        } else {
+                            input {
+                                class: "input",
+                                r#type: "number",
+                                step: "any",
+                                placeholder: "50.0",
+                                value: "{new_x_input}",
+                                oninput: move |evt| new_x_input.set(evt.value()),
+                            }
                         }
                     }
                     div { class: "input-group",
                         label { class: "mini-label", "Correction ({delta_label})" }
-                        input {
-                            class: "input",
-                            r#type: "number",
-                            step: "any",
-                            placeholder: "-0.05",
-                            value: "{new_y_input}",
-                            oninput: move |evt| new_y_input.set(evt.value()),
+                        SignedNumberInput {
+                            value: new_y_input,
+                            placeholder: "-0.05".to_string(),
                         }
                     }
                     button {
@@ -451,13 +450,20 @@ pub fn DeviceEditorView(
                 }
 
                 div { class: "test-probe-row",
-                    input {
-                        class: "input",
-                        r#type: "number",
-                        step: "any",
-                        placeholder: "Test reading ({unit})...",
-                        value: "{test_x_input}",
-                        oninput: move |evt| test_x_input.set(evt.value()),
+                    if current_kind == DeviceKind::Temperature {
+                        SignedNumberInput {
+                            value: test_x_input,
+                            placeholder: format!("Test reading ({unit})..."),
+                        }
+                    } else {
+                        input {
+                            class: "input",
+                            r#type: "number",
+                            step: "any",
+                            placeholder: "Test reading ({unit})...",
+                            value: "{test_x_input}",
+                            oninput: move |evt| test_x_input.set(evt.value()),
+                        }
                     }
                     if let Some((x, eval)) = test_eval {
                         div { class: "test-probe-result",

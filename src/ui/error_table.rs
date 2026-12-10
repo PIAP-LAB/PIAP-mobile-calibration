@@ -6,7 +6,7 @@ use piap_calibration_mobile_suite::models::{
 };
 
 use super::curve_chart::BezierChart;
-use super::{format_clean, format_signed, parse_num, Screen};
+use super::{format_clean, format_signed, parse_num, Screen, SignedNumberInput};
 
 /// Temperature Error Table screen: direct single-point lookup + Bezier curve.
 #[component]
@@ -29,7 +29,7 @@ pub fn TemperatureErrorTableView(
         .and_then(|(_, curve)| curve.x_range())
         .unwrap_or((0.0, 100.0));
 
-    let mut measured_input = use_signal(|| format_clean((def_from + def_to) * 0.5, 1));
+    let measured_input = use_signal(|| format_clean((def_from + def_to) * 0.5, 1));
     let mut show_chart = use_signal(|| true);
 
     let Some((device, curve)) = data_guard.as_ref() else {
@@ -89,12 +89,9 @@ pub fn TemperatureErrorTableView(
                 div { class: "calc-row",
                     div { class: "input-group",
                         label { class: "mini-label", "Measured Reading (°C)" }
-                        input {
-                            class: "input input-lg",
-                            r#type: "number",
-                            step: "any",
-                            value: "{measured_input}",
-                            oninput: move |evt| measured_input.set(evt.value()),
+                        SignedNumberInput {
+                            value: measured_input,
+                            large: true,
                         }
                     }
                 }
@@ -179,7 +176,7 @@ pub fn HumidityErrorTableView(
         })
         .unwrap_or((25.0, 50.0));
 
-    let mut measured_t = use_signal(|| format_clean(default_t_init, 1));
+    let measured_t = use_signal(|| format_clean(default_t_init, 1));
     let mut measured_rh = use_signal(|| format_clean(default_rh_init, 1));
     let mut show_charts = use_signal(|| true);
 
@@ -276,12 +273,8 @@ pub fn HumidityErrorTableView(
                 div { class: "range-grid-2",
                     div { class: "input-group",
                         label { class: "mini-label", "Measured Temp (°C)" }
-                        input {
-                            class: "input",
-                            r#type: "number",
-                            step: "any",
-                            value: "{measured_t}",
-                            oninput: move |evt| measured_t.set(evt.value()),
+                        SignedNumberInput {
+                            value: measured_t,
                         }
                     }
                     div { class: "input-group",
